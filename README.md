@@ -33,6 +33,27 @@ cd device && ./build.sh device                 # -> device/dist/pbmonitor.app
    ```
 5. Eject the drive and open **pbmonitor** from Applications.
 
+## Hosting the server (Hetzner)
+The server can run on a Hetzner Cloud VM in Docker, serving plain HTTP on port 80. First-time setup
+is in [`deploy/hetzner/README.md`](deploy/hetzner/README.md). Then point the device at it with
+`server_url = http://<VM IP>`.
+
+To deploy a new version, run this from the repo root on your machine:
+```sh
+./deploy/hetzner/update.sh root@<VM IP>
+# or set it once (e.g. in ~/.zshrc) and drop the argument:
+export PBM_HOST=root@<VM IP>
+./deploy/hetzner/update.sh
+```
+- If the VM has a git clone in `/opt/pocketbook-627`, the script runs `git pull` there, so **commit
+  and push first**. It warns you about local changes that would not be deployed.
+- If there is no clone, it rsyncs your working copy over and keeps the VM's `.env`.
+- It then rebuilds and restarts the container (`docker compose up -d --build`), removes old images and
+  waits up to about 30 s for `http://<VM IP>/api/health`. If that fails, it prints the command to see
+  the logs.
+- If the repo is somewhere else on the VM, set `PBM_REMOTE_DIR=/path/on/vm`.
+- It needs SSH key access to the VM (`ssh root@<VM IP>` works without a password prompt).
+
 ## Controls
 | Input | Action |
 |---|---|
@@ -47,6 +68,7 @@ The log is written to `<drive>/pbmonitor/pbmonitor.log`.
 |---|---|
 | [`server/`](server/README.md) | Node/TS demo server: `/api/state`, `/api/events` (SSE), `/api/health` |
 | [`device/`](device/README.md) | C app: build (Docker + SDK_6.3.0 branch 6.5, B288), tests, install |
+| [`deploy/hetzner/`](deploy/hetzner/README.md) | Docker deployment to a Hetzner VM: `setup.sh`, `compose.yaml`, `update.sh` |
 | [`docs/protocol.md`](docs/protocol.md) | Server↔device contract (the source of truth) |
 | [`docs/device-plan.md`](docs/device-plan.md) | Original design and module contracts |
 | [`CLAUDE.md`](CLAUDE.md) | Notes for coding agents: architecture rules, how to add a widget type |

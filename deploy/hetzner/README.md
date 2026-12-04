@@ -102,6 +102,18 @@ No port is needed (80 is the HTTP default). Restart the app on the device.
 
 ## Updating
 
+From your machine, in the repo root:
+
+```sh
+./deploy/hetzner/update.sh root@IP      # or: PBM_HOST=root@IP ./deploy/hetzner/update.sh
+```
+
+If the VM has a git clone it runs `git pull` there, so commit and push first.
+Otherwise it rsyncs your working copy, keeping the VM's `.env`. It then rebuilds,
+restarts and checks `/api/health`.
+
+By hand on the VM:
+
 ```sh
 cd /opt/pocketbook-627
 git pull                        # or rsync again from your machine
