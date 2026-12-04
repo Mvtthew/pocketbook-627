@@ -1,0 +1,11 @@
+node_modules
+dist
+test
+scripts
+*.log
+.env
+.env.*
+.DS_Store
+Dockerfile
+.dockerignore
+tsconfig.test.json

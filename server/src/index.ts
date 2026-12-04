@@ -11,7 +11,8 @@ const log = (msg: string) => console.log(`${new Date().toISOString()} ${msg}`);
 const store = new Store({ title: config.title, pages: [...DEMO_PAGES, ...weatherPages(config)] });
 const stopDemo = startDemo(store, config.demoIntervalSec);
 const weather = startWeather(store, config, { log });
-const server = createServer(store, { pingSec: config.pingSec, log, mapImage: weather.mapImage });
+const server = createServer(store, { pingSec: config.pingSec, log, mapImage: weather.mapImage, apiToken: config.apiToken });
+if (config.apiToken === undefined) log("warning: API_TOKEN is not set, POST /api/tiles/:id is open to anyone who can reach the server");
 
 // Fixture mode: both widgets are complete before the server listens (device tests/integration.sh relies on it).
 if (config.weatherSource === "fixture") await weather.ready;

@@ -1,0 +1,26 @@
+# Dashboard server on a public VM. Run from this folder:
+#   cp .env.example .env   # then set API_TOKEN
+#   docker compose up -d --build
+services:
+  server:
+    build: ../../server
+    image: pbmonitor-server
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # Fixed: the port mapping below relies on them.
+      PORT: "8080"
+      HOST: "0.0.0.0"
+    ports:
+      - "80:8080"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

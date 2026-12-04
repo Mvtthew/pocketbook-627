@@ -19,6 +19,8 @@ export const MAP_MIN_HEIGHT = LEGEND_HEIGHT + MAP_MIN_AREA_HEIGHT;
 const MERCATOR_MAX_LAT = 85.0511;
 
 export interface Config {
+  /** Bearer token required for POST /api/tiles/:id; undefined leaves POST open. */
+  apiToken: string | undefined;
   port: number;
   host: string;
   /** Seconds between `: ping` comments on SSE connections. */
@@ -113,6 +115,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error(`MAP_WIDTH x MAP_HEIGHT must be <= ${MAP_MAX_BYTES}, got ${mapWidth}x${mapHeight} = ${mapWidth * mapHeight}`);
   }
   return {
+    apiToken: env.API_TOKEN?.trim() || undefined,
     port: intFromEnv(env, "PORT", 8080, 0),
     host: env.HOST?.trim() || "0.0.0.0",
     pingSec: intFromEnv(env, "PING_SEC", 15, 1),

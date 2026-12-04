@@ -7,3 +7,5 @@ device/build-*/
 .DS_Store
 # local device config (real LAN address); the template is pbmonitor.cfg.sample
 device/pbmonitor.cfg
+# deploy secrets (template: deploy/hetzner/.env.example)
+.env

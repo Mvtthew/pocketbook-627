@@ -33,6 +33,7 @@ On start it prints the LAN addresses the device can use, e.g.
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `API_TOKEN` | *(unset)* | When set, `POST /api/tiles/:id` needs `Authorization: Bearer <token>` (else `401`). GET endpoints stay open. Unset: POST is open and a warning is logged at start. Generate one with `openssl rand -hex 32`. |
 | `PORT` | `8080` | TCP port |
 | `HOST` | `0.0.0.0` | Bind address (all interfaces, so the device on the LAN can reach it) |
 | `PING_SEC` | `15` | Seconds between `: ping` comments on SSE connections |
@@ -149,7 +150,7 @@ What the sources turned out to be (checked 2026-12-04). The RainViewer and EUMET
 | GET | `/api/events` | SSE stream of `state` events plus `: ping` |
 | GET | `/api/health` | `{"ok":true}` |
 | GET/HEAD | `/api/map.gray` | Map image, `width` × `height` bytes of 8-bit gray; `ETag` = hash, `304`, `503` before the first image, `404` when off |
-| POST | `/api/tiles/:id` | Set a widget by hand (testing); not for types `weather`/`map` or the ids `weather`/`map` |
+| POST | `/api/tiles/:id` | Set a widget by hand (testing); not for types `weather`/`map` or the ids `weather`/`map`. Needs `Authorization: Bearer $API_TOKEN` when `API_TOKEN` is set |
 
 ## curl examples
 
@@ -166,7 +167,8 @@ curl -N http://localhost:8080/api/events
 # resume: no initial state if this is still the current version
 curl -N -H 'Last-Event-ID: 1796361172' http://localhost:8080/api/events
 
-# set a tile by hand (creates it if unknown)
+# set a tile by hand (creates it if unknown); with API_TOKEN set, every POST
+# below also needs: -H "Authorization: Bearer $API_TOKEN"
 curl -X POST -H 'Content-Type: application/json' \
   -d '{"value":"21.5","unit":"C","status":"warn","detail":"server room"}' \
   http://localhost:8080/api/tiles/temp
@@ -190,6 +192,11 @@ curl -X POST -d '{"type":"donut","page":"lab","title":"Storage","value":"70","un
 
 curl http://localhost:8080/api/health
 ```
+
+## Docker / deployment
+
+`Dockerfile` builds a runtime image (Node 22, non-root, port 8080). For a
+public VM see [`../deploy/hetzner/README.md`](../deploy/hetzner/README.md).
 
 ## Layout
 

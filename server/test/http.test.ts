@@ -409,3 +409,61 @@ describe("GET /api/map.gray without the map", () => {
     }
   });
 });
+
+describe("POST auth (API_TOKEN)", () => {
+  const token = "s3cret-token-0123456789abcdef";
+  const post = (base: string, headers: Record<string, string> = {}) =>
+    fetch(`${base}/api/tiles/authtest`, { method: "POST", headers, body: JSON.stringify({ value: "1" }) });
+
+  test("no token configured: POST is open", async () => {
+    const h = await startHarness();
+    try {
+      const res = await post(h.base);
+      assert.equal(res.status, 201);
+      assert.equal((h.store.getWidget("authtest") as { value?: string } | undefined)?.value, "1");
+    } finally {
+      await h.close();
+    }
+  });
+
+  describe("token configured", () => {
+    let h: Harness;
+    before(async () => {
+      h = await startHarness(15, { apiToken: token });
+    });
+    after(() => h.close());
+
+    test("missing header is 401 and changes nothing", async () => {
+      const before = h.store.getVersion();
+      const res = await post(h.base);
+      assert.equal(res.status, 401);
+      assert.match(res.headers.get("www-authenticate")!, /^Bearer/);
+      assert.deepEqual(await json(res), { error: "unauthorized" });
+      assert.equal(h.store.getVersion(), before);
+      assert.equal(h.store.getWidget("authtest"), undefined);
+    });
+
+    test("wrong token (same and different length, wrong scheme) is 401", async () => {
+      for (const auth of [`Bearer ${token.replace(/.$/, "X")}`, "Bearer short", `Basic ${token}`, token, "Bearer "]) {
+        const res = await post(h.base, { Authorization: auth });
+        assert.equal(res.status, 401, auth);
+        await res.body?.cancel();
+      }
+      assert.equal(h.store.getWidget("authtest"), undefined);
+    });
+
+    test("correct token is accepted", async () => {
+      const res = await post(h.base, { Authorization: `Bearer ${token}` });
+      assert.equal(res.status, 201);
+      assert.equal((h.store.getWidget("authtest") as { value?: string } | undefined)?.value, "1");
+    });
+
+    test("GET endpoints stay open", async () => {
+      for (const path of ["/api/health", "/api/state"]) {
+        const res = await fetch(`${h.base}${path}`);
+        assert.equal(res.status, 200, path);
+        await res.body?.cancel();
+      }
+    });
+  });
+});

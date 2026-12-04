@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import {
   isStatus,
@@ -33,6 +34,8 @@ export interface ServerOptions {
    * (404). Leaving the option out is the same as "off".
    */
   mapImage?: () => MapImage | undefined | "off";
+  /** When set, POST /api/tiles/:id needs `Authorization: Bearer <apiToken>` (else 401). */
+  apiToken?: string;
 }
 
 const MAX_BODY_BYTES = 16 * 1024;
@@ -362,6 +365,9 @@ export function createServer(store: Store, opts: ServerOptions): http.Server {
     const m = /^\/api\/tiles\/([^/]+)$/.exec(path);
     if (m) {
       if (method !== "POST") return methodNotAllowed(res, "POST");
+      if (opts.apiToken !== undefined && !bearerMatches(req.headers.authorization, opts.apiToken)) {
+        return sendJson(res, 401, { error: "unauthorized" }, { "WWW-Authenticate": 'Bearer realm="pbmonitor"' });
+      }
       let id: string;
       try {
         id = decodeURIComponent(m[1]!);
@@ -382,6 +388,16 @@ export function createServer(store: Store, opts: ServerOptions): http.Server {
   server.requestTimeout = 0;
   server.on("close", () => store.off("change", checkSize));
   return server;
+}
+
+/** True when the Authorization header carries `Bearer <token>`; compared in constant time. */
+export function bearerMatches(header: string | undefined, token: string): boolean {
+  const m = /^Bearer[ ]+(\S+)\s*$/i.exec(header ?? "");
+  if (!m) return false;
+  const given = Buffer.from(m[1]!, "utf8");
+  const want = Buffer.from(token, "utf8");
+  // timingSafeEqual throws on different lengths; the length itself is not secret.
+  return given.length === want.length && timingSafeEqual(given, want);
 }
 
 function methodNotAllowed(res: ServerResponse, allow: string): void {

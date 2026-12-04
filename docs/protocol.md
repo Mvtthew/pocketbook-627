@@ -394,7 +394,17 @@ Device rules:
 
 ## `POST /api/tiles/:id` (testing only)
 
-Sets one widget by hand. Body: a JSON object with any of these fields:
+Sets one widget by hand.
+
+**Auth.** When the server has a token configured (`API_TOKEN`), the request
+must carry `Authorization: Bearer <token>`. A missing header, another scheme
+or a wrong token gets `401 {"error":"unauthorized"}` with
+`WWW-Authenticate: Bearer realm="pbmonitor"`, before the body is read; nothing
+changes. Without a token POST is open (the server logs a warning at start).
+The GET endpoints (`/api/state`, `/api/events`, `/api/health`,
+`/api/map.gray`) never need a token, so the device sends none.
+
+Body: a JSON object with any of these fields:
 
 | Field | Accepted | Notes |
 |---|---|---|
@@ -430,4 +440,4 @@ page `trends` the charts `cpu_hist` (line), `disk_use` (donut), `requests`
 ## Errors
 
 Unknown paths: `404 {"error":"not found"}`. Wrong method: `405` with an
-`Allow` header.
+`Allow` header. POST without a valid token (when one is configured): `401`.

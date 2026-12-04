@@ -16,3 +16,9 @@ test("MAP_HEIGHT leaves at least 200 px of map above the 104 px legend", () => {
   assert.throws(() => loadConfig({ MAP_HEIGHT: "100" }), /MAP_HEIGHT must be >= 304/);
   assert.throws(() => loadConfig({ MAP_HEIGHT: "1025" }), /MAP_HEIGHT must be an integer in 1\.\.1024/);
 });
+
+test("API_TOKEN is optional and trimmed", () => {
+  assert.equal(loadConfig({}).apiToken, undefined);
+  assert.equal(loadConfig({ API_TOKEN: "  " }).apiToken, undefined);
+  assert.equal(loadConfig({ API_TOKEN: " abc " }).apiToken, "abc");
+});
