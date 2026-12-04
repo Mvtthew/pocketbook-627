@@ -46,6 +46,7 @@ static ifont *f_big;          /* bold 96: weather temperature (falls back to f_v
  * px (w*h bytes) kept for the run-drawing fallback. */
 static struct {
     char src[256];
+    char owner[130];     /* img_owner of the widget it was downloaded for */
     int w, h;
     ibitmap *bm;
     unsigned char *px;
@@ -94,6 +95,7 @@ static void image_drop(void)
     img.bm = NULL;
     img.px = NULL;
     img.src[0] = '\0';
+    img.owner[0] = '\0';
     img.w = img.h = 0;
 }
 
@@ -109,6 +111,7 @@ void widgets_set_image(pbm_image *im)
         return;
     }
     snprintf(img.src, sizeof img.src, "%s", im->src);
+    snprintf(img.owner, sizeof img.owner, "%s", im->owner);
     img.w = im->w;
     img.h = im->h;
 
@@ -852,13 +855,25 @@ static void image_runs(rect r)
     }
 }
 
-/* The map widget that owns the image (img_main, see state_find_image) and
- * whose size matches the cached image: the image at the top-left of r,
- * white around it, no frame or shadow; the badge when the status is not
- * ok. Returns 0 (nothing drawn) when there is no such image. */
+/* 1 when w is drawn as the cached image: an img_main map (the first valid
+ * map of its page, see state_find_image_on_page) of the image's size that
+ * the image was downloaded for (same img_owner: it keeps the old image
+ * while a new src downloads) or that has the same src (the same pixels,
+ * protocol.md `### map`). A map on another page with another src shows
+ * "loading map" until its own image is taken. */
+static int map_shows_image(const widget_t *w)
+{
+    return w->kind == W_MAP && w->img_main && w->src[0] && (img.bm || img.px) &&
+           img.w == w->img_w && img.h == w->img_h &&
+           (strcmp(img.owner, w->img_owner) == 0 || strcmp(img.src, w->src) == 0);
+}
+
+/* A map_shows_image widget: the image at the top-left of r, white around
+ * it, no frame or shadow; the badge when the status is not ok. Returns 0
+ * (nothing drawn) for any other widget. */
 static int map_draw(const widget_t *w, rect r)
 {
-    if (!w->img_main || !w->src[0] || (!img.bm && !img.px) || img.w != w->img_w || img.h != w->img_h)
+    if (!map_shows_image(w))
         return 0;
     FillArea(r.x, r.y, r.w, r.h, WHITE);
     if (img.bm && img.w <= r.w && img.h <= r.h)
@@ -871,6 +886,16 @@ static int map_draw(const widget_t *w, rect r)
     return 1;
 }
 
+int widgets_map_same_look(const widget_t *a, const widget_t *b)
+{
+    if (!map_shows_image(a) || !map_shows_image(b) || strcmp(a->src, b->src) == 0)
+        return 0;
+    widget_t t;   /* a with b's src: the rest must be byte-equal (calloc rule) */
+    memcpy(&t, a, sizeof t);
+    memcpy(t.src, b->src, sizeof t.src);
+    return widget_equal(&t, b);
+}
+
 static void map_body(const widget_t *w, rect r, int top)
 {
     const char *msg;
@@ -879,7 +904,7 @@ static void map_body(const widget_t *w, rect r, int top)
     else if (!img_dims_ok(w->img_w, w->img_h))
         msg = w->img_w > 0 && w->img_h > 0 ? "image too large" : "no image size";
     else if (!w->img_main)
-        msg = "one map only";   /* only the first valid map gets the image */
+        msg = "one map only";   /* only the first valid map of a page gets the image */
     else {
         msg = img.err[0] ? img.err : "loading map";
         img.body_shown = 1;

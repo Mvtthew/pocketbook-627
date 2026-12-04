@@ -31,8 +31,8 @@ import { fetchForecast, parseForecast } from "./weather.js";
 
 export const WEATHER_ID = "weather";
 export const MAP_ID = "map";
-export const WEATHER_PAGE = { id: "weather", title: "Weather", cols: 1, rows: 1 } as const;
-export const MAP_PAGE = { id: "map", title: "Weather map", cols: 1, rows: 1 } as const;
+export const WEATHER_PAGE = { id: "weather", title: "Weather", cols: 1, rows: 1, refreshSec: 900 } as const;
+export const MAP_PAGE = { id: "map", title: "Weather map", cols: 1, rows: 1, refreshSec: 900 } as const;
 /** No good data for this long: status `error`. */
 export const STALE_MS = 60 * 60 * 1000;
 /**
@@ -79,7 +79,7 @@ export interface WeatherSource {
 }
 
 /** The pages the weather source adds after the demo pages; none when off. */
-export function weatherPages(cfg: Pick<Config, "weatherSource">): { id: string; title: string; cols: number; rows: number }[] {
+export function weatherPages(cfg: Pick<Config, "weatherSource">): { id: string; title: string; cols: number; rows: number; refreshSec: number }[] {
   return cfg.weatherSource === "off" ? [] : [{ ...WEATHER_PAGE }, { ...MAP_PAGE }];
 }
 

@@ -2,9 +2,10 @@
 
 This is the contract between the dashboard server (`server/`) and the
 PocketBook PB627 e-ink app (`device/`). The server publishes pages of
-widgets (tiles, charts, weather and map images); the device renders them. The device either **polls** `GET /api/state`
-at a configurable interval or keeps **one SSE connection** open to
-`GET /api/events`.
+widgets (tiles, charts, weather and map images); the device renders them. The device
+**polls** `GET /api/state?page=<id>` for the page it shows, at that page's
+period (`refreshSec`); see *Polling* under `GET /api/state`. There is no push
+channel: the device only polls.
 
 All bodies are UTF-8 JSON that contains **only ASCII characters**: any
 non-ASCII text is sent as a JSON `\uXXXX` escape. Times are ISO 8601 in UTC
@@ -61,6 +62,7 @@ The server sends only `pages`; it no longer sends the v1 `tiles` array (see
 | `title` | string | May be empty; the header then shows the dashboard `title`. |
 | `cols` | integer, optional | Grid columns, 1–4. Missing or 0 = auto: 2, or 3 when the page has more than 12 widgets. Values above 4 count as 4. |
 | `rows` | integer, optional | Grid rows, 1–6. Missing or 0 = auto: the rows the widgets use, at least 3, at most 6. Values above 6 count as 6. |
+| `refreshSec` | integer, optional | How often the device polls while this page is shown, in seconds, 10–86400. Missing, 0, negative or not a number = no hint: the device uses its default (see *Polling*). The demo server sends overview 60, trends 300, weather 900, map 900; `PAGE_REFRESH_SEC` overrides them. |
 | `widgets` | array | Widgets in display order. May be empty. A device stores 32 per page and shows at most `cols`×`rows` (at most 24); the rest are counted in the footer's "+N more". |
 
 ### Common widget fields
@@ -175,11 +177,11 @@ device. Meant to fill a page (`cols` 1, `rows` 1).
 | `src` | string | Path of the image on the same server, starting with `/`, e.g. `"/api/map.gray?v=3f9a1c2b7d004e11"`. ASCII, at most 255 bytes. A longer `src`, or one that does not start with `/`, counts as missing. It changes when the pixels change, and only then. Missing or empty: there is no image yet. |
 | `width`, `height` | integer | Image size in pixels. The image body is exactly `width` × `height` bytes (see `GET /api/map.gray`). Each 1-1024, and `width` × `height` at most 786432. |
 
-- **Downloads.** The device downloads `<server_url><src>` when `src` changes, and only then. A changed `version` with the same `src` does not download the image again. While the new image downloads, the device keeps drawing the image it has, if the size is the same.
+- **Downloads.** The device downloads `<server_url><src>` when `src` changes, and only then, and only **while the map page is shown** (see *One image*). A changed `version` with the same `src` does not download the image again. While the new image downloads, the device keeps drawing the image it has, if the size is the same.
 - **Drawing.** The device draws the image with its top-left corner at the widget's top-left corner, cut to the widget rectangle. Any part of the rectangle the image does not cover is white. Over a shown image it draws no frame, title or shadow: the image carries its own title, legend, data time and attribution. When `status` is not `ok`, it draws the status badge (as on other widgets) in the top-right corner of the image.
 - **No image.** Before the first image has downloaded, or when there is none, the device draws the normal frame and `title` with a short message in the body: "loading map", or the download error.
 - **Size.** On the PB627 a single widget on a page with `cols` 1, `rows` 1 is 734 × 864 px: 758 − 2×12 wide, and 1024 − 100 (header) − 36 (footer) − 2×12 high. The demo server renders to exactly that size.
-- **One image.** The device downloads only one image: that of the first `map` widget, in page and widget order, that has a valid `src` and size. Other `map` widgets are drawn as in the *No image* case.
+- **One image, shown page only.** The device downloads only one image: that of the first `map` widget **on the shown page**, in widget order, that has a valid `src` and size. Other `map` widgets are drawn as in the *No image* case. While no page with a map is shown, nothing is downloaded, even if `src` changes. On a switch to the map page, the device downloads at once if `src` differs from the image it holds; until then it draws the image it has, but only on the widget it was downloaded for (same page and widget `id`) or on a map with the same `src`. A map on another page shows *loading map* until its own image arrives. Leaving the map page keeps the image in memory, and a download error and its retry delay too.
 - **Grays.** The server sends only the 16 grays `n` × 17 (n = 0-15); the device draws every byte as it is.
 
 ### Grays, legend and numbers
@@ -215,7 +217,7 @@ with "unsupported: <type>". Names kept for later: `number`, `text`, `gauge`,
 | State document | 256 KiB (262144 bytes); a larger document is rejected as a whole and the screen keeps the last state |
 | Weather facts | 6 |
 | Weather points, `labels`, `marks` | 24 (the first ones); only the first series |
-| Map images | 1 per state document (the first `map` widget with a valid `src`) |
+| Map images | 1 at a time (the first `map` widget with a valid `src` on the shown page) |
 | Map image size | `width`, `height` 1-1024, `width` × `height` <= 786432 bytes (768 KiB); a wrong-sized or larger image is not drawn |
 
 Strings are kept up to a number of bytes (UTF-8, after `\u` escapes are
@@ -288,7 +290,7 @@ shows an error against the v2 server: update both together.
 The first version after the server starts is the Unix time in seconds at
 start-up (e.g. `1796361172`), not 0 or 1. The server changes at most a few
 times per second on average, so versions stay increasing across restarts
-and an ETag or `Last-Event-ID` the device kept from before a restart does not
+and an ETag the device kept from before a restart does not
 match a new, different state by chance. The value fits in a signed 32-bit
 integer until 2038; devices should store it as a 64-bit integer or as a string.
 
@@ -297,62 +299,60 @@ Devices only ever compare versions for **equality**.
 ## `GET /api/state`
 
 Returns `200` with the full state as `application/json; charset=utf-8`,
-`Cache-Control: no-cache` and an `ETag` header equal to the version in double
-quotes: `ETag: "1796361172"`.
+`Cache-Control: no-cache` and an `ETag` header. `HEAD /api/state` is
+supported as well (same headers, no body). The query string is optional.
 
-Conditional requests: send the last ETag back as `If-None-Match`. If the
-version is unchanged the server answers `304 Not Modified` with no body (and
-the same `ETag`). Weak tags (`W/"..."`) and `*` are accepted too.
-
-Polling loop:
-
-1. `GET /api/state` with `If-None-Match: <last etag>` (omit on first request).
-2. `200`: render the body, store the new `ETag`. `304`: nothing to do.
-3. Wait the poll interval and repeat. On network error, keep the old screen,
-   mark it stale if wanted, and retry at the next interval.
-
-`HEAD /api/state` is supported as well.
-
-## `GET /api/events` (Server-Sent Events)
-
-Response headers: `Content-Type: text/event-stream; charset=utf-8`,
-`Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`. The body is
-never compressed and each message is flushed as soon as it is written.
-Lines end with `\n`; messages end with an empty line.
-
-On connect the server sends, in this order:
+**`?page=<id>` (per-page ETag).** With the id of a known page, the body is
+still the **full document** (all pages), but the ETag is that page's tag:
 
 ```
-retry: 5000
-
-id: 1796361173
-event: state
-data: {"version":1796361173,...full state on one line...}
-
+ETag: "weather.1796361180"
 ```
 
-- `retry: 5000` — reconnect delay in ms; sent first, in its own block.
-- The `state` message: `id` is the version, `data` is the same JSON as
-  `GET /api/state` on a single line.
-- If the request carries a `Last-Event-ID` header equal to the current
-  version, the initial `state` message is **skipped** (the device already has
-  that state). Any other value, or none, gets the state immediately.
+The number is the `version` at the last change of that page's widgets, or at
+the last change of the page list (a page added), whichever is later. So the
+tag stays the same while only other pages change. Devices treat the tag as
+an opaque string and only compare it for equality.
 
-After that the server sends:
+**No `page`, an empty or an unknown `page`:** the ETag is the global version in
+double quotes, `ETag: "1796361172"`, which changes on every change of the
+state. (An unknown page gets the full document, so a device whose page was
+removed sees the new page list and moves to another page.)
 
-- a `state` message (same format) on every change;
-- a comment `: ping` every 15 s (server setting `PING_SEC`), on a fixed
-  timer, whether or not state messages were sent in between.
+Conditional requests: send the last ETag you got **for the same query** back
+as `If-None-Match`. If it is still current the server answers `304 Not
+Modified` with no body (and the same `ETag`). Weak tags (`W/"..."`) and `*`
+are accepted too. A page tag never matches the global tag or another page's
+tag, so mixing them up only costs a `200`, never a wrong `304`.
 
-Device rules:
+### Polling
 
-- Treat the connection as dead if nothing (state or ping) arrives for about
-  2.5 times the ping interval (about 40 s with the default), close it and
-  reconnect.
-- Reconnect after `retry` ms, sending `Last-Event-ID: <last id seen>`.
-- Lines starting with `:` are comments and must be ignored. Unknown event
-  types and fields must be ignored.
-- Each `state` message holds the full state; there are no partial updates.
+The device polls only the page it shows:
+
+1. `GET /api/state?page=<shown id>` with `If-None-Match: <last ETag for that
+   page>` (omit it when there is none for that page).
+2. `200`: take the body (all pages are now current) and store the `ETag`
+   for that page. `304`: nothing changed on that page; nothing to redraw.
+3. Wait that page's period and repeat. On a network error keep the old
+   screen, retry with backoff, and mark it stale if wanted.
+
+**Period of a page:** its `refreshSec`, or the device default when it has
+none (a v1 document never has one). The device default is 300 s
+(`poll_interval_sec`), and the period is never below a device floor of 30 s
+(`refresh_min_sec`) nor above 86400 s, whatever the server sends.
+
+**Page switch:** when the user moves to another page, the device draws it at
+once from the data it has. If that page's last successful fetch (200 or 304)
+is at least one period old, it fetches right away; otherwise it waits for the
+rest of the period. When the fetch brings a change, the device redraws.
+
+**Header time:** the "Updated" time in the header is when the **shown page**
+last changed (the last `200` that changed it), not the time of the last
+check. A `304`, or a `200` that changes only other pages, does not change it,
+so it costs no e-ink update.
+
+Pages that are not shown are not polled; their data is as current as the
+last `200` for any page.
 
 ## `GET /api/health`
 
@@ -390,7 +390,7 @@ Device rules:
 
 - Accept only a `200` with exactly `width` × `height` bytes and, when they are sent, `X-Image-Width`/`X-Image-Height` equal to the widget's `width`/`height`. Anything else is an error: keep what is on the screen and show the error only while there is no image.
 - After an error, retry after 5 s, doubling up to 60 s, while `src` stays the same; try at once when `src` changes.
-- The download runs beside the state polling or the SSE stream, on its own connection.
+- The download runs beside the state polling, on its own connection, and only while the map page is shown.
 
 ## `POST /api/tiles/:id` (testing only)
 
@@ -401,7 +401,7 @@ must carry `Authorization: Bearer <token>`. A missing header, another scheme
 or a wrong token gets `401 {"error":"unauthorized"}` with
 `WWW-Authenticate: Bearer realm="pbmonitor"`, before the body is read; nothing
 changes. Without a token POST is open (the server logs a warning at start).
-The GET endpoints (`/api/state`, `/api/events`, `/api/health`,
+The GET endpoints (`/api/state`, `/api/health`,
 `/api/map.gray`) never need a token, so the device sends none.
 
 Body: a JSON object with any of these fields:

@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 #include <inkview.h>
@@ -23,6 +24,9 @@ static int (*netmgr_ping)(void);   /* real signature unknown; no args */
 static int connect_resolved;
 static int (*net_connect_silent)(const char *);
 static double last_connect = -1e9;
+
+static int disconnect_resolved;
+static int (*net_disconnect)(void);
 
 static void awake_atexit(void)
 {
@@ -75,10 +79,10 @@ int plat_net_up(void)
     return (QueryNetwork() & NET_CONNECTED) != 0;
 }
 
-int plat_net_connect(void)
+static int net_connect(int gated)
 {
     double now = mono_now();
-    if (now - last_connect < NET_CONNECT_MIN_GAP) {
+    if (gated && now - last_connect < NET_CONNECT_MIN_GAP) {
         LOGD("net connect: skipped, last try %.0f s ago", now - last_connect);
         return PLAT_NET_SKIPPED;
     }
@@ -98,6 +102,45 @@ int plat_net_connect(void)
          net_connect_silent ? "NetConnectSilent" : "NetConnect", rc, QueryNetwork(),
          mono_now() - now);
     return rc;
+}
+
+int plat_net_connect(void)
+{
+    return net_connect(1);
+}
+
+int plat_net_connect_now(void)
+{
+    return net_connect(0);
+}
+
+void plat_net_off(void)
+{
+    if (!disconnect_resolved) {
+        disconnect_resolved = 1;
+        net_disconnect = (int (*)(void))dlsym(RTLD_DEFAULT, "NetDisconnect");
+        if (!net_disconnect)
+            LOGW("net off: NetDisconnect not exported, only WiFiPower(0)");
+    }
+    double t0 = mono_now();
+    int nd = net_disconnect ? net_disconnect() : -99;
+    int wp = WiFiPower(0);
+    LOGI("net off: NetDisconnect=%d WiFiPower(0)=%d QueryNetwork=0x%x (%.1f s)", nd, wp,
+         QueryNetwork(), mono_now() - t0);
+}
+
+/* ---- deep idle ---------------------------------------------------------- */
+
+void plat_deep_sleep(int ms, void (*on_timer)(void))
+{
+    SetHardTimer("pbm_deep", on_timer, ms);
+    iv_sleepmode(1);
+}
+
+void plat_deep_wake(void (*on_timer)(void))
+{
+    iv_sleepmode(0);
+    ClearTimer(on_timer);
 }
 
 /* ---- screen / panel ---------------------------------------------------- */
@@ -139,6 +182,18 @@ void plat_screen_check(const char *why)
 }
 
 /* ---- battery ----------------------------------------------------------- */
+
+long plat_battery_current_ua(void)
+{
+    FILE *f = fopen("/sys/class/power_supply/battery/current_now", "r");
+    if (!f)
+        return -1;
+    long v = -1;
+    if (fscanf(f, "%ld", &v) != 1)
+        v = -1;
+    fclose(f);
+    return v;
+}
 
 void plat_battery(int *percent, int *charging)
 {

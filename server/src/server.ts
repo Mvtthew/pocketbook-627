@@ -8,7 +8,6 @@ import {
   type PostType,
   type Segment,
   type Series,
-  type State,
   type Store,
   type WidgetPatch,
 } from "./state.js";
@@ -23,10 +22,6 @@ export interface MapImage {
 }
 
 export interface ServerOptions {
-  /** Seconds between `: ping` comments on SSE connections. */
-  pingSec: number;
-  /** Reconnect delay sent to SSE clients in the `retry:` field, in ms. */
-  retryMs?: number;
   log?: (msg: string) => void;
   /**
    * The map image for GET /api/map.gray: the image, undefined before the
@@ -64,11 +59,6 @@ function sendJson(res: ServerResponse, status: number, body: unknown, headers: h
     ...headers,
   });
   res.end(text);
-}
-
-function sseFrame(state: State | string, version: number): string {
-  const data = typeof state === "string" ? state : toAsciiJson(state);
-  return `id: ${version}\nevent: state\ndata: ${data}\n\n`;
 }
 
 function readBody(req: IncomingMessage): Promise<string> {
@@ -204,7 +194,6 @@ export function parseTilePatch(raw: unknown): WidgetPatch | string {
 }
 
 export function createServer(store: Store, opts: ServerOptions): http.Server {
-  const retryMs = opts.retryMs ?? 5000;
   const log = opts.log ?? (() => {});
 
   // The device rejects a state document over LIMITS.maxStateBytes as a whole
@@ -222,9 +211,15 @@ export function createServer(store: Store, opts: ServerOptions): http.Server {
   checkSize();
   store.on("change", checkSize);
 
-  function handleState(req: IncomingMessage, res: ServerResponse): void {
-    const version = store.getVersion();
-    const etag = etagFor(version);
+  /**
+   * GET/HEAD /api/state. With `?page=<id>` of a known page the ETag is that
+   * page's tag (`"<id>.<rev>"`), so If-None-Match gives a 304 until that page
+   * or the page list changes; otherwise it is the global version.
+   */
+  function handleState(req: IncomingMessage, res: ServerResponse, url: URL): void {
+    const pageId = url.searchParams.get("page");
+    const pageTag = pageId === null ? undefined : store.getPageTag(pageId);
+    const etag = pageTag === undefined ? etagFor(store.getVersion()) : `"${pageTag}"`;
     if (ifNoneMatchHits(req.headers["if-none-match"], etag)) {
       res.writeHead(304, { ETag: etag, "Cache-Control": "no-cache" });
       res.end();
@@ -242,42 +237,6 @@ export function createServer(store: Store, opts: ServerOptions): http.Server {
       return;
     }
     sendJson(res, 200, json, { ETag: etag });
-  }
-
-  function handleEvents(req: IncomingMessage, res: ServerResponse): void {
-    req.socket.setNoDelay(true);
-    req.socket.setTimeout(0);
-    res.writeHead(200, {
-      "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
-      Connection: "keep-alive",
-      "X-Accel-Buffering": "no",
-    });
-    res.flushHeaders();
-
-    let first = `retry: ${retryMs}\n\n`;
-    const lastId = req.headers["last-event-id"];
-    const lastIdStr = Array.isArray(lastId) ? lastId[0] : lastId;
-    const version = store.getVersion();
-    if (lastIdStr?.trim() !== String(version)) {
-      first += sseFrame(store.getStateJson(), version);
-    }
-    res.write(first);
-
-    const onChange = (state: State) => {
-      res.write(sseFrame(state, state.version));
-    };
-    store.on("change", onChange);
-    const ping = setInterval(() => res.write(": ping\n\n"), opts.pingSec * 1000);
-
-    const peer = `${req.socket.remoteAddress}:${req.socket.remotePort}`;
-    log(`sse open ${peer} (last-event-id=${lastIdStr ?? "-"})`);
-    const cleanup = () => {
-      clearInterval(ping);
-      store.off("change", onChange);
-      log(`sse close ${peer}`);
-    };
-    res.on("close", cleanup);
   }
 
   async function handleSetTile(req: IncomingMessage, res: ServerResponse, id: string): Promise<void> {
@@ -348,11 +307,7 @@ export function createServer(store: Store, opts: ServerOptions): http.Server {
 
     if (path === "/api/state") {
       if (!isGet) return methodNotAllowed(res, "GET, HEAD");
-      return handleState(req, res);
-    }
-    if (path === "/api/events") {
-      if (method !== "GET") return methodNotAllowed(res, "GET");
-      return handleEvents(req, res);
+      return handleState(req, res, url);
     }
     if (path === "/api/health") {
       if (!isGet) return methodNotAllowed(res, "GET, HEAD");
@@ -384,8 +339,6 @@ export function createServer(store: Store, opts: ServerOptions): http.Server {
     sendJson(res, 404, { error: "not found" });
   });
 
-  // Long-lived SSE responses must not be cut by the default request timeout.
-  server.requestTimeout = 0;
   server.on("close", () => store.off("change", checkSize));
   return server;
 }

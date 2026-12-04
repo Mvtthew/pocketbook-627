@@ -52,11 +52,12 @@ static char *read_file(const char *path)
 static void check_defaults(const pbm_config *c)
 {
     CHECK_STR(c->server_url, "http://192.168.1.10:8080");
-    CHECK_INT(c->mode, MODE_SSE);
-    CHECK_INT(c->poll_interval_sec, 30);
-    CHECK_INT(c->sse_timeout_sec, 40);
+    CHECK_INT(c->poll_interval_sec, 300);
+    CHECK_INT(c->refresh_min_sec, 30);
     CHECK_INT(c->full_refresh_every, 20);
     CHECK_INT(c->log_level, PBM_LOG_INFO);
+    CHECK_INT(c->deep_idle, 0);
+    CHECK_INT(c->deep_idle_min_sec, 300);
 }
 
 static void test_defaults_and_missing(void)
@@ -78,21 +79,23 @@ static void test_values(void)
                                "# comment\n"
                                "\n"
                                "   server_url   =   http://10.0.0.2:9000//  \n"
-                               "\tmode=poll\n"
                                "poll_interval_sec = 12\n"
                                "  # indented comment = ignored\n"
-                               "sse_timeout_sec = 100\n"
+                               "refresh_min_sec = 45\n"
                                "full_refresh_every = 7\n"
                                "log_level = DEBUG\n"
+                               "deep_idle = 1\n"
+                               "deep_idle_min_sec = 600\n"
                                "some_future_key = whatever\n");
     CHECK_INT(config_load(&c, p, err, sizeof err), 0);
     CHECK_STR(err, "");
     CHECK_STR(c.server_url, "http://10.0.0.2:9000");
-    CHECK_INT(c.mode, MODE_POLL);
     CHECK_INT(c.poll_interval_sec, 12);
-    CHECK_INT(c.sse_timeout_sec, 100);
+    CHECK_INT(c.refresh_min_sec, 45);
     CHECK_INT(c.full_refresh_every, 7);
     CHECK_INT(c.log_level, PBM_LOG_DEBUG);
+    CHECK_INT(c.deep_idle, 1);
+    CHECK_INT(c.deep_idle_min_sec, 600);
 }
 
 static void test_clamp(void)
@@ -102,21 +105,94 @@ static void test_clamp(void)
     char err[256];
     const char *p = write_file("clamp.cfg",
                                "poll_interval_sec = 1\n"
-                               "sse_timeout_sec = 99999\n"
-                               "full_refresh_every = 0\n");
+                               "refresh_min_sec = 99999\n"
+                               "full_refresh_every = 0\n"
+                               "deep_idle = 5\n"
+                               "deep_idle_min_sec = 10\n");
     CHECK_INT(config_load(&c, p, err, sizeof err), 0);
     CHECK_INT(c.poll_interval_sec, 5);
-    CHECK_INT(c.sse_timeout_sec, 600);
+    CHECK_INT(c.refresh_min_sec, 3600);
     CHECK_INT(c.full_refresh_every, 1);
+    CHECK_INT(c.deep_idle, 1);
+    CHECK_INT(c.deep_idle_min_sec, 60);
 
     p = write_file("clamp2.cfg",
                    "poll_interval_sec = 99999999999999999999\n"
-                   "sse_timeout_sec = -5\n"
-                   "full_refresh_every = 1001\n");
+                   "refresh_min_sec = -5\n"
+                   "full_refresh_every = 1001\n"
+                   "deep_idle = -1\n"
+                   "deep_idle_min_sec = 90000\n");
     CHECK_INT(config_load(&c, p, err, sizeof err), 0);
-    CHECK_INT(c.poll_interval_sec, 3600);
-    CHECK_INT(c.sse_timeout_sec, 20);
+    CHECK_INT(c.poll_interval_sec, 86400);
+    CHECK_INT(c.refresh_min_sec, 5);
     CHECK_INT(c.full_refresh_every, 1000);
+    CHECK_INT(c.deep_idle, 0);
+    CHECK_INT(c.deep_idle_min_sec, 86400);
+
+    /* the edges of the ranges are kept as they are */
+    p = write_file("clamp3.cfg",
+                   "poll_interval_sec = 86400\n"
+                   "refresh_min_sec = 3600\n");
+    CHECK_INT(config_load(&c, p, err, sizeof err), 0);
+    CHECK_INT(c.poll_interval_sec, 86400);
+    CHECK_INT(c.refresh_min_sec, 3600);
+    p = write_file("clamp4.cfg",
+                   "poll_interval_sec = 5\n"
+                   "refresh_min_sec = 5\n");
+    CHECK_INT(config_load(&c, p, err, sizeof err), 0);
+    CHECK_INT(c.poll_interval_sec, 5);
+    CHECK_INT(c.refresh_min_sec, 5);
+}
+
+/* An old cfg (mode = sse, sse_timeout_sec) still loads: the removed keys are
+ * ignored, even with values that used to be bad. */
+static void test_removed_keys(void)
+{
+    pbm_config c;
+    config_defaults(&c);
+    char err[256];
+    const char *p = write_file("old.cfg",
+                               "server_url = http://192.168.50.15:8080\n"
+                               "mode = sse\n"
+                               "poll_interval_sec = 30\n"
+                               "sse_timeout_sec = 40\n"
+                               "full_refresh_every = 20\n"
+                               "log_level = info\n");
+    CHECK_INT(config_load(&c, p, err, sizeof err), 0);
+    CHECK_STR(err, "");
+    CHECK_INT(c.poll_interval_sec, 30);
+    CHECK_INT(c.refresh_min_sec, 30);
+    CHECK_STR(c.server_url, "http://192.168.50.15:8080");
+
+    p = write_file("old2.cfg",
+                   "mode = websocket\n"
+                   "sse_timeout_sec = abc\n");
+    CHECK_INT(config_load(&c, p, err, sizeof err), 0);
+    CHECK_STR(err, "");
+}
+
+/* Page period: refreshSec, else poll_interval_sec, clamped to
+ * [refresh_min_sec, 86400]. */
+static void test_page_period(void)
+{
+    pbm_config c;
+    config_defaults(&c); /* 300, min 30 */
+    CHECK_INT(config_page_period(&c, 0), 300);
+    CHECK_INT(config_page_period(&c, -5), 300);
+    CHECK_INT(config_page_period(&c, 900), 900);
+    CHECK_INT(config_page_period(&c, 60), 60);
+    CHECK_INT(config_page_period(&c, 10), 30);
+    CHECK_INT(config_page_period(&c, 1), 30);
+    CHECK_INT(config_page_period(&c, 86400), 86400);
+    CHECK_INT(config_page_period(&c, 100000), PBM_PERIOD_MAX);
+    c.poll_interval_sec = 5;
+    CHECK_INT(config_page_period(&c, 0), 30);
+    c.poll_interval_sec = 86400;
+    CHECK_INT(config_page_period(&c, 0), 86400);
+    c.refresh_min_sec = 0; /* not reachable from a cfg; still >= 1 */
+    CHECK_INT(config_page_period(&c, 0), 86400);
+    c.poll_interval_sec = 0;
+    CHECK_INT(config_page_period(&c, 0), 1);
 }
 
 static void test_bad_lines(void)
@@ -125,19 +201,18 @@ static void test_bad_lines(void)
     config_defaults(&c);
     char err[512];
     const char *p = write_file("bad.cfg",
-                               "mode = websocket\n"           /* 1 bad */
+                               "refresh_min_sec = 1e3\n"      /* 1 bad */
                                "poll_interval_sec = 60\n"     /* 2 ok */
                                "no equals sign here\n"        /* 3 bad */
-                               "sse_timeout_sec = abc\n"      /* 4 bad */
+                               "poll_interval_sec = abc\n"    /* 4 bad */
                                "full_refresh_every = 10x\n"   /* 5 bad */
                                "log_level = verbose\n"        /* 6 bad */
                                "= value\n"                    /* 7 bad */
                                "server_url = ///\n"           /* 8 bad */
                                "log_level = warn\n");         /* 9 ok */
     CHECK_INT(config_load(&c, p, err, sizeof err), -1);
-    CHECK_INT(c.mode, MODE_SSE);
     CHECK_INT(c.poll_interval_sec, 60);
-    CHECK_INT(c.sse_timeout_sec, 40);
+    CHECK_INT(c.refresh_min_sec, 30);
     CHECK_INT(c.full_refresh_every, 20);
     CHECK_INT(c.log_level, PBM_LOG_WARN);
     CHECK_STR(c.server_url, "http://192.168.1.10:8080");
@@ -164,13 +239,13 @@ static void test_bad_lines(void)
     big[sizeof big - 2] = '\n';
     big[sizeof big - 1] = '\0';
     char text[3100];
-    snprintf(text, sizeof text, "%smode = poll\n", big);
+    snprintf(text, sizeof text, "%srefresh_min_sec = 60\n", big);
     p = write_file("long.cfg", text);
     config_defaults(&c);
     CHECK_INT(config_load(&c, p, err, sizeof err), -1);
     CHECK(strstr(err, "line 1:") != NULL);
     CHECK_STR(c.server_url, "http://192.168.1.10:8080");
-    CHECK_INT(c.mode, MODE_POLL);
+    CHECK_INT(c.refresh_min_sec, 60);
 }
 
 static void test_crlf_bom(void)
@@ -179,7 +254,7 @@ static void test_crlf_bom(void)
     config_defaults(&c);
     char err[256];
     const char *p = write_file("crlf.cfg",
-                               "\xEF\xBB\xBFmode = poll\r\n"
+                               "\xEF\xBB\xBFrefresh_min_sec = 20\r\n"
                                "# comment\r\n"
                                "\r\n"
                                "server_url = http://h:1/\r\n"
@@ -187,7 +262,7 @@ static void test_crlf_bom(void)
                                "log_level = error"); /* no final newline */
     CHECK_INT(config_load(&c, p, err, sizeof err), 0);
     CHECK_STR(err, "");
-    CHECK_INT(c.mode, MODE_POLL);
+    CHECK_INT(c.refresh_min_sec, 20);
     CHECK_STR(c.server_url, "http://h:1");
     CHECK_INT(c.poll_interval_sec, 15);
     CHECK_INT(c.log_level, PBM_LOG_ERROR);
@@ -207,8 +282,10 @@ static void test_sample(void)
     pbm_config c;
     config_defaults(&c);
     c.poll_interval_sec = 999;
-    c.mode = MODE_POLL;
+    c.refresh_min_sec = 7;
     c.log_level = PBM_LOG_DEBUG;
+    c.deep_idle = 1;
+    c.deep_idle_min_sec = 60;
     char err[256];
     CHECK_INT(config_load(&c, p, err, sizeof err), 0);
     check_defaults(&c);
@@ -287,6 +364,8 @@ int main(void)
     test_defaults_and_missing();
     test_values();
     test_clamp();
+    test_removed_keys();
+    test_page_period();
     test_bad_lines();
     test_crlf_bom();
     test_sample();

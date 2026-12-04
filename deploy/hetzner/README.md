@@ -5,7 +5,7 @@ or ARM) on port 80. The PocketBook connects to it over plain HTTP at the VM's
 public IP.
 
 > **Security: the traffic is unencrypted HTTP.** Anyone who knows the IP can
-> read the dashboard (`/api/state`, `/api/events`, `/api/map.gray`), and anyone
+> read the dashboard (`/api/state`, `/api/map.gray`), and anyone
 > on the network path can read or change the traffic, including the
 > `API_TOKEN` sent with each POST. The token only stops other people from
 > **writing** widgets. Put nothing on the dashboard that you would not show

@@ -1,4 +1,4 @@
-/* net.h: network worker thread (poll or SSE). No InkView.
+/* net.h: network worker thread (polls the shown page). No InkView.
  * The caller must have called curl_global_init before net_start. */
 #ifndef PBM_NET_H
 #define PBM_NET_H

@@ -2,6 +2,7 @@
 #include "shared.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
 /* macOS has no pthread_condattr_setclock: there the cv waits on
@@ -38,6 +39,37 @@ void shared_destroy(shared_t *sh)
     sh->img_pending = NULL;
     pthread_cond_destroy(&sh->cv);
     pthread_mutex_destroy(&sh->mu);
+}
+
+int shared_show_page(shared_t *sh, const dash_state *st, int page)
+{
+    const char *id = "";
+    const widget_t *mw = NULL;
+    if (st && page >= 0 && page < st->n_pages) {
+        id = st->pages[page].id;
+        mw = state_find_image_on_page(st, page);
+    }
+    const char *src = mw ? mw->src : "";
+    const char *owner = mw ? mw->img_owner : "";
+    int w = mw ? mw->img_w : 0, h = mw ? mw->img_h : 0;
+    pthread_mutex_lock(&sh->mu);
+    int page_changed = strcmp(sh->shown_page, id) != 0;
+    int img_changed = strcmp(sh->img_want, src) != 0 || strcmp(sh->img_want_owner, owner) != 0 ||
+                      sh->img_want_w != w || sh->img_want_h != h;
+    if (page_changed) {
+        snprintf(sh->shown_page, sizeof sh->shown_page, "%s", id);
+        sh->page_gen++;
+    }
+    if (img_changed) {
+        snprintf(sh->img_want, sizeof sh->img_want, "%s", src);
+        snprintf(sh->img_want_owner, sizeof sh->img_want_owner, "%s", owner);
+        sh->img_want_w = w;
+        sh->img_want_h = h;
+    }
+    if (page_changed || img_changed)
+        pthread_cond_broadcast(&sh->cv);
+    pthread_mutex_unlock(&sh->mu);
+    return page_changed;
 }
 
 double mono_now(void)

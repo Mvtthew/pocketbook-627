@@ -18,31 +18,37 @@ const char config_sample_text[] =
     "# Base URL of the dashboard server (no path; a trailing / is removed).\n"
     "server_url = http://192.168.1.10:8080\n"
     "\n"
-    "# How to get updates: sse (one long connection, instant) or poll.\n"
-    "mode = sse\n"
+    "# Default seconds between requests, for pages whose server sends no\n"
+    "# refreshSec (5-86400).\n"
+    "poll_interval_sec = 300\n"
     "\n"
-    "# poll mode: seconds between requests (5-3600).\n"
-    "poll_interval_sec = 30\n"
-    "\n"
-    "# sse mode: reconnect if nothing arrives for this many seconds (20-600; the server pings every 15 s).\n"
-    "# Keep it about 2.5x the server's ping interval (15 s by default).\n"
-    "sse_timeout_sec = 40\n"
+    "# Shortest refresh the app accepts from a page's refreshSec (5-3600).\n"
+    "refresh_min_sec = 30\n"
     "\n"
     "# Full e-ink refresh after this many partial updates (1-1000).\n"
     "full_refresh_every = 20\n"
     "\n"
     "# Log detail in pbmonitor.log: error, warn, info or debug.\n"
-    "log_level = info\n";
+    "log_level = info\n"
+    "\n"
+    "# Deep idle (1 = on): on pages whose refresh period is at least\n"
+    "# deep_idle_min_sec, turn Wi-Fi off and let the device suspend between\n"
+    "# updates; a timer wakes it shortly before the next one, or press a key.\n"
+    "deep_idle = 0\n"
+    "\n"
+    "# Shortest page period (seconds) that uses deep idle (60-86400).\n"
+    "deep_idle_min_sec = 300\n";
 
 void config_defaults(pbm_config *c)
 {
     memset(c, 0, sizeof *c);
     snprintf(c->server_url, sizeof c->server_url, "%s", "http://192.168.1.10:8080");
-    c->mode = MODE_SSE;
-    c->poll_interval_sec = 30;
-    c->sse_timeout_sec = 40;
+    c->poll_interval_sec = 300;
+    c->refresh_min_sec = 30;
     c->full_refresh_every = 20;
     c->log_level = PBM_LOG_INFO;
+    c->deep_idle = 0;
+    c->deep_idle_min_sec = 300;
 }
 
 int config_write_sample(const char *path)
@@ -131,23 +137,20 @@ static int apply(pbm_config *c, const char *key, const char *v, int lineno, char
         c->server_url[len] = '\0';
         return 0;
     }
-    if (strcmp(key, "mode") == 0) {
-        if (strcasecmp(v, "sse") == 0)
-            c->mode = MODE_SSE;
-        else if (strcasecmp(v, "poll") == 0)
-            c->mode = MODE_POLL;
-        else {
-            add_err(err, n, lineno, "mode: expected poll or sse");
-            return -1;
-        }
+    if (strcmp(key, "mode") == 0 || strcmp(key, "sse_timeout_sec") == 0) {
+        LOGW("config line %d: '%s' is no longer used (the app only polls), ignored", lineno, key);
         return 0;
     }
     if (strcmp(key, "poll_interval_sec") == 0)
-        return set_int(key, v, 5, 3600, &c->poll_interval_sec, lineno, err, n);
-    if (strcmp(key, "sse_timeout_sec") == 0)
-        return set_int(key, v, 20, 600, &c->sse_timeout_sec, lineno, err, n);
+        return set_int(key, v, 5, 86400, &c->poll_interval_sec, lineno, err, n);
+    if (strcmp(key, "refresh_min_sec") == 0)
+        return set_int(key, v, 5, 3600, &c->refresh_min_sec, lineno, err, n);
     if (strcmp(key, "full_refresh_every") == 0)
         return set_int(key, v, 1, 1000, &c->full_refresh_every, lineno, err, n);
+    if (strcmp(key, "deep_idle") == 0)
+        return set_int(key, v, 0, 1, &c->deep_idle, lineno, err, n);
+    if (strcmp(key, "deep_idle_min_sec") == 0)
+        return set_int(key, v, 60, 86400, &c->deep_idle_min_sec, lineno, err, n);
     if (strcmp(key, "log_level") == 0) {
         static const char *const names[] = { "error", "warn", "info", "debug" };
         for (int i = 0; i < 4; i++) {
@@ -216,4 +219,14 @@ int config_load(pbm_config *c, const char *path, char *err, size_t n)
     }
     fclose(f);
     return bad ? -1 : 0;
+}
+
+int config_page_period(const pbm_config *c, int refresh_sec)
+{
+    int p = refresh_sec > 0 ? refresh_sec : c->poll_interval_sec;
+    if (p < c->refresh_min_sec)
+        p = c->refresh_min_sec;
+    if (p > PBM_PERIOD_MAX)
+        p = PBM_PERIOD_MAX;
+    return p < 1 ? 1 : p;
 }

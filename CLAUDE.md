@@ -1,16 +1,16 @@
 # pbmonitor — always-on monitoring dashboard for PocketBook PB627
 
-A native InkView app for a PocketBook Touch Lux 4 (PB627, firmware U627.6.5.x, 758x1024 e-ink, B288 platform). It shows a dashboard served by a LAN server, either by polling at an interval or over SSE, and keeps the device awake while it runs.
+A native InkView app for a PocketBook Touch Lux 4 (PB627, firmware U627.6.5.x, 758x1024 e-ink, B288 platform). It shows a dashboard served by a LAN server, by polling only the shown page at that page's own period (`refreshSec`, power saving), and keeps the device awake while it runs.
 
 ## Layout
-- `server/`: Node/TS demo server (built-in `node:http`). Endpoints: `GET /api/state` (ETag/304), `GET /api/events` (SSE), `GET /api/health`, `POST /api/tiles/:id`.
+- `server/`: Node/TS demo server (built-in `node:http`). Endpoints: `GET /api/state` (ETag/304; `?page=<id>` gives a per-page ETag), `GET /api/health`, `POST /api/tiles/:id`.
 - `docs/protocol.md`: the server↔device contract. **This is the source of truth.** Change it together with the server, the device parser and the tests of both.
 - `docs/device-plan.md`: the original design. Section 0 has the module contracts.
 - `device/`: the C app (`pbmonitor.app`).
   - `src/main.c`, `ui.c`, `widgets.c`, `platform.c`: the UI thread. These are the only files that may include `inkview.h`. `widgets.c` holds the per-type renderers (`widget_draw`).
-  - `src/net.c`: the libcurl worker thread (poll or SSE, backoff, ping timeout). It must **never** call InkView.
+  - `src/net.c`: the libcurl worker thread (polls only the shown page with its own ETag and period, backoff, map image only while its page is shown). It must **never** call InkView.
   - `src/shared.{c,h}`: the mutex/condvar handoff between the worker and the UI (`pending` state + `seq`, `need_net`/`net_ok`/`net_gen`, `force`, `stop`).
-  - `src/config`, `log`, `state`, `sse`, `layout`, `chart`: pure C (`chart.c` is the chart math: grays, ranges, bar/donut geometry, legend). They also build and are tested on macOS.
+  - `src/config`, `log`, `state`, `layout`, `chart`: pure C (`chart.c` is the chart math: grays, ranges, bar/donut geometry, legend). They also build and are tested on macOS.
   - `third_party/cJSON`: vendored and unmodified.
   - `spike/`: a small probe app used to check device APIs.
   - `tools/hostcli.c`: runs the network worker on the Mac.
@@ -29,6 +29,7 @@ A native InkView app for a PocketBook Touch Lux 4 (PB627, firmware U627.6.5.x, 7
 - `w`/`h` are spans in cells (missing/<1 = 1, cut to the grid). `layout_flow` places widgets in order at the first free spot from the previous one; it never moves backwards.
 - The first widget that does not fit and all after it are not drawn; the footer shows "+N more".
 - A v1 document (root `tiles`, no `pages`) is still parsed as one page `main` of 1x1 tiles.
+- Pages may carry `refreshSec` (overview 60, trends 300, weather 900, map 900). The device period is `refreshSec`, or `poll_interval_sec` (300) when it is missing, kept between `refresh_min_sec` (30) and 86400. SSE was removed on purpose (power); do not add it back.
 - Chart grays come from `chart_shade` (palette by index or `shade` 0–15). Never use `PartialUpdateBW` or `DynamicUpdate`.
 
 ## Adding a widget type
@@ -40,6 +41,7 @@ A native InkView app for a PocketBook Touch Lux 4 (PB627, firmware U627.6.5.x, 7
 ## Device facts (verified on hardware)
 - libcurl 7.82.0 (NSS, c-ares) is on the device and in the sysroot. Use plain HTTP to a LAN IP.
 - The always-on sequence works: `iv_sleepmode(0)`, `SetAutoPowerOff(0)`, `WiFiPower(1)`, `NetConnectSilent`. `NetMgrPing` exists, and a 30 s weak-timer keepalive is used. Sleep settings are restored on exit.
+- Power (spike, verified on the device, 2026-12-04): `/sys/class/power_supply/battery/current_now` (uA) and `voltage_now` work. Awake with Wi-Fi on idle: about 135 mA; Wi-Fi off but awake: about 107 mA; the battery is 1500 mAh. The firmware does **not** suspend while Wi-Fi is connected (GoSleep returns at once, ForcingSleep does nothing). With Wi-Fi off plus `iv_sleepmode(1)` and `SetHardTimer`, it suspended for 60 s and the timer woke it on time. The app screen stays visible during the suspend (no sleep picture). Reconnecting after the wake took about 6 s (WiFiPower 1.5 s + NetConnectSilent 4.7 s). CLOCK_MONOTONIC condvar deadlines do not count suspended time; use BOOTTIME.
 - Key codes are InkView `IV_KEY_*`, not linux `KEY_*`. Every key code is logged at info level; use those log lines to confirm mappings.
 - Page keys: LEFT/PREV/PREV2 go back, RIGHT/NEXT/NEXT2 go forward, wrapping round. Refresh and Full redraw are in the menu only.
 - The header shows the battery as "BAT 87%" or "CHG 87%" (charging).

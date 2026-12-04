@@ -32,6 +32,9 @@ export const LIMITS = {
   maxImageSide: 1024,
   /** Map image width × height. */
   maxImageBytes: 786432,
+  /** Page `refreshSec` range. */
+  minRefreshSec: 10,
+  maxRefreshSec: 86400,
 } as const;
 
 /** Widget types each type-specific patch field applies to; other fields apply to every type. */
@@ -156,6 +159,8 @@ export interface Page {
   title: string;
   cols?: number;
   rows?: number;
+  /** Seconds between device polls of this page (docs/protocol.md); missing = the device default. */
+  refreshSec?: number;
   widgets: Widget[];
 }
 
@@ -211,6 +216,8 @@ export interface PageSpec {
   title: string;
   cols?: number;
   rows?: number;
+  /** Poll period hint for the device; 0 or missing = none, else cut to LIMITS.min/maxRefreshSec. */
+  refreshSec?: number;
 }
 
 export function isStatus(s: unknown): s is Status {
@@ -394,6 +401,9 @@ interface PageData {
   title: string;
   cols?: number;
   rows?: number;
+  refreshSec?: number;
+  /** Version at the last change of one of this page's widgets. */
+  rev: number;
   widgets: Map<string, AnyWidget>;
 }
 
@@ -419,29 +429,45 @@ export class Store extends EventEmitter<{ change: [State] }> {
   private readonly widgetPage = new Map<string, string>();
   private readonly now: () => Date;
   private cachedJson: string | undefined;
+  /** Version at the last change of the page list (a page added after construction). */
+  private structureRev: number;
 
   constructor(opts: StoreOptions) {
     super();
-    this.setMaxListeners(0); // one listener per SSE client
+    this.setMaxListeners(0); // listeners are not bounded (one per server, plus tests)
     this.now = opts.now ?? (() => new Date());
     this.title = opts.title;
     this.version = opts.initialVersion ?? Math.floor(Date.now() / 1000);
     this.updatedAt = this.now().toISOString();
+    this.structureRev = this.version;
     // pages beyond the device limit are left out
     for (const p of (opts.pages ?? [{ id: "main", title: "" }]).slice(0, LIMITS.maxPages)) this.addPage(p);
   }
 
   private addPage(spec: PageSpec): PageData {
-    const page: PageData = { id: spec.id, title: spec.title, widgets: new Map() };
+    const page: PageData = { id: spec.id, title: spec.title, rev: this.version, widgets: new Map() };
     // 0 or missing = auto; values above the grid limit count as the limit
     if (spec.cols !== undefined && spec.cols >= 1) page.cols = clampInt(spec.cols, 1, LIMITS.maxCols);
     if (spec.rows !== undefined && spec.rows >= 1) page.rows = clampInt(spec.rows, 1, LIMITS.maxRows);
+    if (spec.refreshSec !== undefined && spec.refreshSec >= 1) {
+      page.refreshSec = clampInt(spec.refreshSec, LIMITS.minRefreshSec, LIMITS.maxRefreshSec);
+    }
     this.pages.set(spec.id, page);
     return page;
   }
 
   getVersion(): number {
     return this.version;
+  }
+
+  /**
+   * The ETag value (without quotes) for polling page `id`: `<id>.<rev>`, where
+   * rev is the version at the last change of that page's widgets or of the
+   * page list, whichever is later. Undefined for an unknown page.
+   */
+  getPageTag(id: string): string | undefined {
+    const page = this.pages.get(id);
+    return page && `${id}.${Math.max(page.rev, this.structureRev)}`;
   }
 
   getState(): State {
@@ -453,6 +479,7 @@ export class Store extends EventEmitter<{ change: [State] }> {
         const out: Page = { id: p.id, title: p.title } as Page;
         if (p.cols !== undefined) out.cols = p.cols;
         if (p.rows !== undefined) out.rows = p.rows;
+        if (p.refreshSec !== undefined) out.refreshSec = p.refreshSec;
         out.widgets = [...p.widgets.values()].map((w) => orderedWidget(w as unknown as Widget));
         return out;
       }),
@@ -515,7 +542,8 @@ export class Store extends EventEmitter<{ change: [State] }> {
    */
   update(patches: Record<string, WidgetPatch>): boolean {
     const nowIso = this.now().toISOString();
-    let changed = false;
+    const changedPages = new Set<PageData>();
+    let newPage = false;
     for (const [id, patch] of Object.entries(patches)) {
       const old = this.findWidget(id);
       if (!old && this.patchError(id, { page: patch.page })) continue;
@@ -524,17 +552,26 @@ export class Store extends EventEmitter<{ change: [State] }> {
       if (old && sameContent(old, next)) continue;
       next.updatedAt = nowIso;
       if (old) {
-        this.pages.get(this.widgetPage.get(id)!)!.widgets.set(id, next);
+        const page = this.pages.get(this.widgetPage.get(id)!)!;
+        page.widgets.set(id, next);
+        changedPages.add(page);
       } else {
         const pageId = patch.page ?? this.pages.keys().next().value ?? "main";
-        const page = this.pages.get(pageId) ?? this.addPage({ id: pageId, title: pageId });
+        let page = this.pages.get(pageId);
+        if (!page) {
+          page = this.addPage({ id: pageId, title: pageId });
+          newPage = true;
+        }
         page.widgets.set(id, next);
         this.widgetPage.set(id, pageId);
+        changedPages.add(page);
       }
-      changed = true;
     }
+    const changed = changedPages.size > 0;
     if (changed) {
       this.version += 1;
+      for (const page of changedPages) page.rev = this.version;
+      if (newPage) this.structureRev = this.version;
       this.updatedAt = nowIso;
       this.cachedJson = undefined;
       this.emit("change", this.getState());

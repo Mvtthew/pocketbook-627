@@ -1,8 +1,11 @@
-/* net.c: network worker thread. Polls GET /api/state or follows
- * GET /api/events (SSE), publishes parsed states into shared_t.
+/* net.c: network worker thread. Polls GET /api/state?page=<shown page>
+ * (protocol.md *Polling*): one ETag and one last-ok time per page, the
+ * shown page's period between polls, a fetch at once on a switch to a page
+ * whose last 200/304 is at least one period old. Publishes parsed states
+ * into shared_t.
  * A second thread (the image worker, started and joined by the first)
- * downloads the map image named in shared_t.img_want on its own
- * connection (protocol.md `GET /api/map.gray`).
+ * downloads the map image named in shared_t.img_want (set by the UI for the
+ * shown page) on its own connection (protocol.md `GET /api/map.gray`).
  * No InkView here, ever: this runs on the worker threads. */
 #include "net.h"
 
@@ -22,7 +25,6 @@
 
 #include "image.h"
 #include "log.h"
-#include "sse.h"
 #include "state.h"
 
 #define NET_UA "pbmonitor/0.1"
@@ -32,15 +34,28 @@
 #define NET_BACKOFF_MIN 5.0
 #define NET_BACKOFF_MAX 60.0
 #define NET_WAIT_NET_STEP 2.0
-#define NET_STREAM_OK_SEC 30.0 /* an SSE stream this old counts as good */
 #define IMG_TIMEOUT 60L
 #define IMG_IDLE_WAIT 60.0 /* re-check period while there is nothing to fetch */
+/* Longest single cv wait for the next poll. The cv counts CLOCK_MONOTONIC,
+ * which stops while the device is suspended; due times are BOOTTIME
+ * (mono_now), so re-check at least this often (the UI also nudges the
+ * worker after a wake). */
+#define NET_WAIT_SLICE 60.0
 
 /* Result of one attempt. */
-enum { R_OK, R_FAIL, R_STOPPED, R_FORCED };
+enum { R_OK, R_FAIL, R_STOPPED };
 
 /* Why a callback aborted the transfer. */
-enum { AB_NONE, AB_STOP, AB_FORCE, AB_TIMEOUT, AB_STATUS, AB_TOOBIG, AB_SSE };
+enum { AB_NONE, AB_STOP, AB_STATUS, AB_TOOBIG };
+
+/* What the worker knows about one page. */
+typedef struct {
+    char id[65];
+    char etag[128];  /* last ETag for GET ?page=<id>, "" = none */
+    int refresh_sec; /* the page's refreshSec from the last 200, 0 = none */
+    double ok_mono;  /* last 200 (any page) or 304 (this page); 0 = never */
+    time_t ok_wall;
+} page_slot;
 
 typedef struct {
     shared_t *sh;
@@ -48,30 +63,81 @@ typedef struct {
     unsigned net_gen_seen;
     unsigned rnd;
 
+    /* pages of the last parsed 200, in document order */
+    page_slot pages[PBM_MAX_PAGES];
+    int n_pages;
+    /* requests without a page, or for a page the document does not have
+     * (the server then sends the global ETag) */
+    page_slot nopage;
+    char shown[65];         /* sh->shown_page as last seen */
+    unsigned page_gen_seen; /* sh->page_gen as last seen */
+    long long pub_version;  /* version of the last published state */
+    int published;
+
     /* per request */
     char errbuf[CURL_ERROR_SIZE];
     char err[128];
     int abort_reason;
     int need_net; /* the failure looks like a network problem */
-
-    /* poll */
-    char etag[128];     /* last ETag of a parsed 200 */
     char hdr_etag[128]; /* ETag of the current response */
     char *body;
     size_t body_len, body_cap;
-
-    /* sse */
-    sse_parser *sp;
-    char good_id[260]; /* id of the last state event parsed and published;
-                        * sent as Last-Event-ID (not sse_last_id, which may
-                        * belong to a partial, oversize or garbage event) */
-    int got_state;     /* this stream delivered a good state */
-    CURL *h;
-    int status_checked, got_200;
-    double got_200_mono;
-    long http_code;
-    double last_byte_mono;
 } net_ctx;
+
+/* ---- pages -------------------------------------------------------------- */
+
+/* The slot for page id: its entry, or `nopage` when there is none ("" or a
+ * page the last document did not have). */
+static page_slot *slot_for(net_ctx *c, const char *id)
+{
+    for (int i = 0; *id && i < c->n_pages; i++)
+        if (strcmp(c->pages[i].id, id) == 0)
+            return &c->pages[i];
+    return &c->nopage;
+}
+
+static int shown_period(net_ctx *c)
+{
+    return config_page_period(&c->cfg, slot_for(c, c->shown)->refresh_sec);
+}
+
+/* Mono time the shown page is due; 0 when it was never fetched. */
+static double shown_due(net_ctx *c)
+{
+    const page_slot *s = slot_for(c, c->shown);
+    return s->ok_mono > 0 ? s->ok_mono + shown_period(c) : 0;
+}
+
+/* A 200 for page `page`: the whole document is current. Rebuild the table
+ * from st (keeping the ETags of pages that are still there), mark every page
+ * ok now and store `etag` for `page`. Returns 1 when that page's ETag
+ * changed (or there was none). */
+static int pages_took_200(net_ctx *c, const dash_state *st, const char *page, const char *etag)
+{
+    double now = mono_now();
+    time_t wall = time(NULL);
+    page_slot old[PBM_MAX_PAGES];
+    int n_old = c->n_pages;
+    memcpy(old, c->pages, sizeof old);
+    c->n_pages = 0;
+    for (int i = 0; i < st->n_pages && i < PBM_MAX_PAGES; i++) {
+        page_slot *s = &c->pages[c->n_pages++];
+        memset(s, 0, sizeof *s);
+        snprintf(s->id, sizeof s->id, "%s", st->pages[i].id);
+        for (int j = 0; j < n_old; j++)
+            if (strcmp(old[j].id, s->id) == 0)
+                snprintf(s->etag, sizeof s->etag, "%s", old[j].etag);
+        s->refresh_sec = st->pages[i].refresh_sec;
+        s->ok_mono = now;
+        s->ok_wall = wall;
+    }
+    c->nopage.ok_mono = now;
+    c->nopage.ok_wall = wall;
+    page_slot *s = slot_for(c, page);
+    int changed = !s->etag[0] || strcmp(s->etag, etag) != 0;
+    snprintf(s->etag, sizeof s->etag, "%s", etag);
+    return changed;
+}
 
 /* ---- shared_t helpers ------------------------------------------------- */
 
@@ -93,26 +159,34 @@ static void set_conn(net_ctx *c, conn_state st, const char *err)
     pthread_mutex_unlock(&sh->mu);
 }
 
-static void touch_ok_locked(shared_t *sh)
+/* With mu held: follow a page switch (sh->page_gen) and copy the shown
+ * page's last-ok times into sh->last_ok_*. */
+static void sync_shown_locked(net_ctx *c)
 {
-    sh->last_ok_wall = time(NULL);
-    sh->last_ok_mono = mono_now();
+    shared_t *sh = c->sh;
+    if (sh->page_gen != c->page_gen_seen) {
+        c->page_gen_seen = sh->page_gen;
+        snprintf(c->shown, sizeof c->shown, "%s", sh->shown_page);
+        const page_slot *s = slot_for(c, c->shown);
+        if (s->ok_mono > 0)
+            LOGI("net: page '%s' shown, last ok %.0f s ago, period %d s", c->shown,
+                 mono_now() - s->ok_mono, shown_period(c));
+        else
+            LOGI("net: page '%s' shown, never fetched, period %d s", c->shown, shown_period(c));
+    }
+    const page_slot *s = slot_for(c, c->shown);
+    sh->last_ok_wall = s->ok_wall;
+    sh->last_ok_mono = s->ok_mono;
 }
 
-static void touch_ok(net_ctx *c)
-{
-    pthread_mutex_lock(&c->sh->mu);
-    touch_ok_locked(c->sh);
-    pthread_mutex_unlock(&c->sh->mu);
-}
-
-/* Hand a new state to the UI (takes ownership of st). */
-static void publish(net_ctx *c, dash_state *st)
+/* Hand a new state to the UI (takes ownership of st). page: the page it was
+ * fetched for; page_changed: that page's ETag changed. */
+static void publish(net_ctx *c, dash_state *st, const char *page, int page_changed)
 {
     shared_t *sh = c->sh;
     /* log before the handoff: after the unlock the UI may free st */
-    LOGI("net: state v=%lld pages=%d widgets=%d", st->version, st->n_pages,
-         st->n_widgets_all);
+    LOGI("net: state v=%lld pages=%d widgets=%d (page '%s'%s)", st->version, st->n_pages,
+         st->n_widgets_all, page, page_changed ? " changed" : "");
     if (st->n_pages_total > st->n_pages)
         LOGW("net: %d pages in the document, only the first %d kept", st->n_pages_total,
              st->n_pages);
@@ -120,30 +194,34 @@ static void publish(net_ctx *c, dash_state *st)
         if (st->pages[i].n_widgets_total > st->pages[i].n_widgets)
             LOGW("net: page '%s' has %d widgets, only the first %d kept", st->pages[i].id,
                  st->pages[i].n_widgets_total, st->pages[i].n_widgets);
-    /* the image worker's want: copies, st belongs to the UI after unlock */
-    const widget_t *mw = state_find_image(st);
+    c->pub_version = st->version;
+    c->published = 1;
     pthread_mutex_lock(&sh->mu);
-    if (mw) {
-        snprintf(sh->img_want, sizeof sh->img_want, "%s", mw->src);
-        sh->img_want_w = mw->img_w;
-        sh->img_want_h = mw->img_h;
-    } else {
-        sh->img_want[0] = '\0';
-        sh->img_want_w = sh->img_want_h = 0;
-    }
     if (sh->pending) {
         LOGD("net: dropping untaken state v=%lld", sh->pending->version);
         state_free(sh->pending);
+        /* the untaken one may have changed the shown page: keep that */
+        page_changed |= sh->pending_page_changed && strcmp(sh->pending_page, page) == 0;
     }
     sh->pending = st;
+    snprintf(sh->pending_page, sizeof sh->pending_page, "%s", page);
+    sh->pending_page_changed = page_changed;
     if (sh->conn != CONN_LIVE)
         LOGI("net: %s -> LIVE", conn_state_name(sh->conn));
     sh->conn = CONN_LIVE;
     sh->err[0] = '\0';
-    touch_ok_locked(sh);
+    sync_shown_locked(c);
     sh->seq++;
     pthread_cond_broadcast(&sh->cv);
     pthread_mutex_unlock(&sh->mu);
+}
+
+static int conn_is(net_ctx *c, conn_state st)
+{
+    pthread_mutex_lock(&c->sh->mu);
+    int r = c->sh->conn == st;
+    pthread_mutex_unlock(&c->sh->mu);
+    return r;
 }
 
 static void set_need_net(net_ctx *c)
@@ -154,26 +232,34 @@ static void set_need_net(net_ctx *c)
     pthread_mutex_unlock(&c->sh->mu);
 }
 
-/* Wait up to secs; returns early on stop or force. Returns 1 if stop. */
-static int wait_for(net_ctx *c, double secs)
+/* Sleep on the cv until the next poll: until retry_at (mono) when it is
+ * > 0 (backoff), else until the shown page is due. A page switch moves the
+ * due time to the new page's. Returns early on stop or force. Returns 1 if
+ * stop. */
+static int wait_next(net_ctx *c, double retry_at)
 {
     shared_t *sh = c->sh;
-    double deadline = mono_now() + secs;
     pthread_mutex_lock(&sh->mu);
+    sync_shown_locked(c);
     while (!sh->stop && !sh->force) {
-        double rem = deadline - mono_now();
+        double until = retry_at > 0 ? retry_at : shown_due(c);
+        double rem = until - mono_now();
         if (rem <= 0)
             break;
-        shared_timedwait(sh, rem);
+        sh->wait_due = retry_at > 0 ? 0 : until;
+        shared_timedwait(sh, rem < NET_WAIT_SLICE ? rem : NET_WAIT_SLICE);
+        sync_shown_locked(c);
     }
+    sh->wait_due = 0;
     int s = sh->stop;
     pthread_mutex_unlock(&sh->mu);
     return s;
 }
 
 /* Wait for net_ok (or stop); reload the resolver when net_gen moved.
- * Clears force (the attempt that follows serves it). Returns 1 if stop. */
-static int gate_net(net_ctx *c)
+ * Clears force (the attempt that follows serves it) and copies the shown
+ * page into `page`. Returns 1 if stop. */
+static int gate_net(net_ctx *c, char *page, size_t pagen)
 {
     shared_t *sh = c->sh;
     int reload = 0;
@@ -191,6 +277,7 @@ static int gate_net(net_ctx *c)
         while (!sh->net_ok && !sh->stop) {
             sh->need_net = 1;
             shared_timedwait(sh, NET_WAIT_NET_STEP);
+            sync_shown_locked(c); /* a page switch: that page's last-ok times */
         }
     }
     if (sh->net_gen != c->net_gen_seen) {
@@ -198,6 +285,8 @@ static int gate_net(net_ctx *c)
         reload = 1;
     }
     sh->force = 0;
+    sync_shown_locked(c);
+    snprintf(page, pagen, "%s", c->shown);
     int s = sh->stop;
     pthread_mutex_unlock(&sh->mu);
     if (reload && !s) {
@@ -236,21 +325,11 @@ static int xferinfo_cb(void *ud, curl_off_t dlt, curl_off_t dln, curl_off_t ult,
     (void)dlt; (void)dln; (void)ult; (void)uln;
     net_ctx *c = ud;
     pthread_mutex_lock(&c->sh->mu);
-    int stop = c->sh->stop, force = c->sh->force;
+    int stop = c->sh->stop;
     pthread_mutex_unlock(&c->sh->mu);
     if (stop) {
         c->abort_reason = AB_STOP;
         return 1;
-    }
-    if (c->cfg.mode == MODE_SSE) {
-        if (force) {
-            c->abort_reason = AB_FORCE;
-            return 1;
-        }
-        if (mono_now() - c->last_byte_mono > c->cfg.sse_timeout_sec) {
-            c->abort_reason = AB_TIMEOUT;
-            return 1;
-        }
     }
     return 0;
 }
@@ -269,7 +348,6 @@ static CURL *new_handle(net_ctx *c, const char *path)
     curl_easy_setopt(h, CURLOPT_URL, url);
     curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT, NET_CONNECT_TIMEOUT);
-    curl_easy_setopt(h, CURLOPT_TCP_KEEPALIVE, 1L);
     curl_easy_setopt(h, CURLOPT_USERAGENT, NET_UA);
     curl_easy_setopt(h, CURLOPT_ERRORBUFFER, c->errbuf);
     curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 0L);
@@ -344,17 +422,40 @@ static size_t poll_header(char *p, size_t sz, size_t nm, void *ud)
     return n;
 }
 
-static int poll_once(net_ctx *c)
+/* "/api/state" or "/api/state?page=<id, percent-encoded>". */
+static void state_path(char *buf, size_t n, const char *page)
 {
-    CURL *h = new_handle(c, "/api/state");
+    static const char hex[] = "0123456789ABCDEF";
+    size_t o = (size_t)snprintf(buf, n, "/api/state%s", *page ? "?page=" : "");
+    for (const unsigned char *p = (const unsigned char *)page; *p && o + 4 < n; p++) {
+        if ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') ||
+            *p == '-' || *p == '_' || *p == '.' || *p == '~') {
+            buf[o++] = (char)*p;
+        } else {
+            buf[o++] = '%';
+            buf[o++] = hex[*p >> 4];
+            buf[o++] = hex[*p & 15];
+        }
+    }
+    buf[o] = '\0';
+}
+
+/* One GET /api/state for `page` ("" = no page). */
+static int poll_once(net_ctx *c, const char *page)
+{
+    char path[256];
+    state_path(path, sizeof path, page);
+    CURL *h = new_handle(c, path);
     if (!h) {
         snprintf(c->err, sizeof c->err, "curl_easy_init failed");
         return R_FAIL;
     }
+    char etag[128];
+    snprintf(etag, sizeof etag, "%s", slot_for(c, page)->etag);
     struct curl_slist *hd = NULL;
     char inm[160];
-    if (c->etag[0]) {
-        snprintf(inm, sizeof inm, "If-None-Match: %s", c->etag);
+    if (etag[0]) {
+        snprintf(inm, sizeof inm, "If-None-Match: %s", etag);
         hd = curl_slist_append(hd, inm);
     }
     c->body_len = 0;
@@ -366,7 +467,7 @@ static int poll_once(net_ctx *c)
     curl_easy_setopt(h, CURLOPT_HEADERFUNCTION, poll_header);
     curl_easy_setopt(h, CURLOPT_HEADERDATA, c);
 
-    LOGD("net: GET %s/api/state%s%s", c->cfg.server_url, c->etag[0] ? " If-None-Match: " : "", c->etag);
+    LOGD("net: GET %s%s%s%s", c->cfg.server_url, path, etag[0] ? " If-None-Match: " : "", etag);
     CURLcode rc = curl_easy_perform(h);
     long code = 0;
     curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &code);
@@ -383,8 +484,10 @@ static int poll_once(net_ctx *c)
         return R_FAIL;
     }
     if (code == 304) {
-        LOGD("net: poll 304 not modified (%s)", c->etag);
-        touch_ok(c);
+        LOGD("net: poll 304 not modified (page '%s', %s)", page, etag);
+        page_slot *s = slot_for(c, page);
+        s->ok_mono = mono_now();
+        s->ok_wall = time(NULL);
         set_conn(c, CONN_LIVE, NULL);
         return R_OK;
     }
@@ -399,123 +502,16 @@ static int poll_once(net_ctx *c)
         snprintf(c->err, sizeof c->err, "bad state: %s", perr);
         return R_FAIL;
     }
-    snprintf(c->etag, sizeof c->etag, "%s", c->hdr_etag);
-    publish(c, st);
-    return R_OK;
-}
-
-/* ---- SSE -------------------------------------------------------------- */
-
-static void sse_event(void *ud, const char *event, const char *data, size_t len, const char *id)
-{
-    net_ctx *c = ud;
-    LOGD("net: sse event '%s' id '%s' %zu bytes", event, id, len);
-    if (strcmp(event, "state") != 0)
-        return;
-    char perr[96];
-    dash_state *st = state_parse(data, len, perr, sizeof perr);
-    if (!st) {
-        LOGW("net: bad state event (id %s): %s", id, perr);
-        return;
-    }
-    snprintf(c->good_id, sizeof c->good_id, "%s", id ? id : "");
-    c->got_state = 1;
-    publish(c, st);
-}
-
-static size_t sse_write(char *p, size_t sz, size_t nm, void *ud)
-{
-    net_ctx *c = ud;
-    size_t n = sz * nm;
-    if (!c->status_checked) {
-        c->status_checked = 1;
-        curl_easy_getinfo(c->h, CURLINFO_RESPONSE_CODE, &c->http_code);
-        if (c->http_code != 200) {
-            c->abort_reason = AB_STATUS;
-            return 0;
-        }
-        c->got_200 = 1;
-        c->got_200_mono = mono_now();
-        touch_ok(c);
+    int changed = pages_took_200(c, st, page, c->hdr_etag);
+    if (c->published && st->version == c->pub_version) {
+        /* same version = same document (protocol.md *Version numbers*) */
+        LOGD("net: poll 200 with the published version %lld, nothing to hand over", st->version);
+        state_free(st);
         set_conn(c, CONN_LIVE, NULL);
-    }
-    c->last_byte_mono = mono_now();
-    touch_ok(c);
-    LOGD("net: sse chunk %zu bytes", n);
-    if (sse_feed(c->sp, p, n) < 0) {
-        c->abort_reason = AB_SSE;
-        return 0;
-    }
-    return n;
-}
-
-static int sse_once(net_ctx *c)
-{
-    CURL *h = new_handle(c, "/api/events");
-    if (!h) {
-        snprintf(c->err, sizeof c->err, "curl_easy_init failed");
-        return R_FAIL;
-    }
-    c->h = h;
-    c->status_checked = 0;
-    c->got_200 = 0;
-    c->got_state = 0;
-    c->http_code = 0;
-    c->last_byte_mono = mono_now();
-    sse_reset(c->sp);
-
-    struct curl_slist *hd = NULL;
-    hd = curl_slist_append(hd, "Accept: text/event-stream");
-    hd = curl_slist_append(hd, "Cache-Control: no-cache");
-    char lei[300];
-    const char *last = c->good_id;
-    if (*last) {
-        snprintf(lei, sizeof lei, "Last-Event-ID: %s", last);
-        hd = curl_slist_append(hd, lei);
-    }
-    curl_easy_setopt(h, CURLOPT_HTTPHEADER, hd);
-    curl_easy_setopt(h, CURLOPT_TIMEOUT, 0L);
-    curl_easy_setopt(h, CURLOPT_LOW_SPEED_LIMIT, 1L);
-    curl_easy_setopt(h, CURLOPT_LOW_SPEED_TIME, (long)c->cfg.sse_timeout_sec);
-    curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, sse_write);
-    curl_easy_setopt(h, CURLOPT_WRITEDATA, c);
-
-    set_conn(c, CONN_CONNECTING, NULL);
-    LOGD("net: GET %s/api/events%s%s", c->cfg.server_url, *last ? " Last-Event-ID: " : "", last);
-    CURLcode rc = curl_easy_perform(h);
-    if (!c->status_checked)
-        curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &c->http_code);
-    curl_easy_cleanup(h);
-    curl_slist_free_all(hd);
-    c->h = NULL;
-
-    switch (c->abort_reason) {
-    case AB_STOP:
-        return R_STOPPED;
-    case AB_FORCE:
-        LOGI("net: reconnect forced");
-        return R_FORCED;
-    case AB_TIMEOUT:
-        snprintf(c->err, sizeof c->err, "timeout: no data for %d s", c->cfg.sse_timeout_sec);
-        c->need_net = 1;
-        return R_FAIL;
-    case AB_STATUS:
-        snprintf(c->err, sizeof c->err, "HTTP %ld", c->http_code);
-        return R_FAIL;
-    case AB_SSE:
-        snprintf(c->err, sizeof c->err, "SSE event too large");
-        return R_FAIL;
-    default:
-        break;
-    }
-    if (rc != CURLE_OK) {
-        curl_fail(c, rc);
-    } else if (!c->status_checked && c->http_code != 200) {
-        snprintf(c->err, sizeof c->err, "HTTP %ld", c->http_code);
     } else {
-        snprintf(c->err, sizeof c->err, "stream closed by server");
+        publish(c, st, page, changed);
     }
-    return R_FAIL;
+    return R_OK;
 }
 
 /* ---- image worker ------------------------------------------------------ */
@@ -589,10 +585,10 @@ static size_t img_write(char *p, size_t sz, size_t nm, void *ud)
     return n;
 }
 
-/* Download src (w x h). Returns R_OK with *out set, R_STOPPED, or R_FAIL
+/* Download src (w x h) for the widget `owner` (pbm_image.owner). Returns R_OK with *out set, R_STOPPED, or R_FAIL
  * with a message in err. */
-static int img_fetch(img_ctx *c, const char *src, int w, int h, pbm_image **out, char *err,
-                     size_t errn)
+static int img_fetch(img_ctx *c, const char *src, const char *owner, int w, int h,
+                     pbm_image **out, char *err, size_t errn)
 {
     *out = NULL;
     if (!img_dims_ok(w, h)) {
@@ -668,6 +664,7 @@ static int img_fetch(img_ctx *c, const char *src, int w, int h, pbm_image **out,
             snprintf(err, errn, "out of memory");
         } else {
             snprintf(img->src, sizeof img->src, "%s", src);
+            snprintf(img->owner, sizeof img->owner, "%s", owner);
             img->w = w;
             img->h = h;
             img->px = c->buf;
@@ -691,11 +688,14 @@ static void img_err_clear_locked(shared_t *sh)
     pthread_cond_broadcast(&sh->cv);
 }
 
-/* Wait for a src to fetch (copied into src/w/h) and for net_ok.
- * Clears img_err when there is no map any more and when a fetch starts
- * for another src than the one that failed, so an old error never shows
- * for the new map. Returns 1 on stop. */
-static int img_wait_want(img_ctx *c, char *src, size_t srcn, int *w, int *h)
+/* Wait for a src to fetch (copied into src/owner/w/h) and for net_ok.
+ * Clears img_err when a fetch starts for another src than the one that
+ * failed, so an old error never shows for the new map. Leaving the map page
+ * (img_want "") keeps img_err and the backoff: back on that page within
+ * the backoff, the map shows the error and the UI does not tick fast for
+ * an image that is not coming. Returns 1 on stop. */
+static int img_wait_want(img_ctx *c, char *src, size_t srcn, char *owner, size_t ownern, int *w,
+                         int *h)
 {
     shared_t *sh = c->sh;
     pthread_mutex_lock(&sh->mu);
@@ -703,8 +703,6 @@ static int img_wait_want(img_ctx *c, char *src, size_t srcn, int *w, int *h)
         if (sh->stop)
             break;
         const char *want = sh->img_want;
-        if (!want[0])
-            img_err_clear_locked(sh);
         if (!want[0] || strcmp(want, c->have_src) == 0) {
             shared_timedwait(sh, IMG_IDLE_WAIT);
             continue;
@@ -722,7 +720,9 @@ static int img_wait_want(img_ctx *c, char *src, size_t srcn, int *w, int *h)
         }
         if (strcmp(want, c->fail_src) != 0)
             img_err_clear_locked(sh);
+        sh->img_busy = 1; /* cleared by img_thread after the fetch */
         snprintf(src, srcn, "%s", want);
+        snprintf(owner, ownern, "%s", sh->img_want_owner);
         *w = sh->img_want_w;
         *h = sh->img_want_h;
         break;
@@ -736,11 +736,11 @@ static void *img_thread(void *arg)
 {
     img_ctx *c = arg;
     shared_t *sh = c->sh;
-    char src[256], err[128];
+    char src[256], owner[130], err[128];
     int w, h;
 
     LOGI("img: worker start");
-    while (!img_wait_want(c, src, sizeof src, &w, &h)) {
+    while (!img_wait_want(c, src, sizeof src, owner, sizeof owner, &w, &h)) {
         if (strcmp(src, c->fail_src) != 0) { /* a new src: no backoff */
             c->fail_src[0] = '\0';
             c->backoff = 0;
@@ -748,7 +748,10 @@ static void *img_thread(void *arg)
         double t0 = mono_now();
         pbm_image *img = NULL;
         err[0] = '\0';
-        int r = img_fetch(c, src, w, h, &img, err, sizeof err);
+        int r = img_fetch(c, src, owner, w, h, &img, err, sizeof err);
+        pthread_mutex_lock(&sh->mu);
+        sh->img_busy = 0;
+        pthread_mutex_unlock(&sh->mu);
         if (r == R_STOPPED)
             break;
         if (r == R_OK) {
@@ -812,47 +815,34 @@ static void *net_thread(void *arg)
 {
     net_ctx *c = arg;
     double backoff = 0;
-    int poll = c->cfg.mode == MODE_POLL, poll_live = 0;
+    int live = 0;
 
-    LOGI("net: worker start, %s %s", poll ? "poll" : "sse", c->cfg.server_url);
+    LOGI("net: worker start, poll %s", c->cfg.server_url);
     pthread_t img_th;
     int img_ok = img_start(c, &img_th) == 0;
     for (;;) {
-        if (gate_net(c))
+        char page[sizeof c->shown];
+        if (gate_net(c, page, sizeof page))
             break;
-        int r;
-        double base;
-        if (poll) {
-            if (!poll_live) /* stay LIVE between good polls */
-                set_conn(c, CONN_CONNECTING, NULL);
-            r = poll_once(c);
-            poll_live = r == R_OK;
-            base = NET_BACKOFF_MIN;
-        } else {
-            r = sse_once(c);
-            /* Reset only after a stream that was useful: it brought a
-             * state or stayed up a while. A 200 that closes at once (or a
-             * repeating oversize event) keeps backing off. */
-            if (c->got_state ||
-                (c->got_200 && mono_now() - c->got_200_mono >= NET_STREAM_OK_SEC))
-                backoff = 0;
-            long rms = sse_retry_ms(c->sp);
-            base = rms > 0 ? rms / 1000.0 : NET_BACKOFF_MIN;
-        }
+        /* Stay LIVE between good polls, and RETRY (with its error) between
+         * failed ones: the header changes only when a fetch succeeds, not
+         * twice per retry during an outage. */
+        if (!live && !conn_is(c, CONN_RETRY))
+            set_conn(c, CONN_CONNECTING, NULL);
+        int r = poll_once(c, page);
         if (r == R_STOPPED)
             break;
-        if (r == R_FORCED)
-            continue;
-        double wait;
+        live = r == R_OK;
+        double retry_at = 0;
         if (r == R_OK) {
             backoff = 0;
-            wait = c->cfg.poll_interval_sec; /* only poll mode gets here */
         } else {
-            double cap = poll ? (c->cfg.poll_interval_sec > NET_BACKOFF_MAX ? c->cfg.poll_interval_sec
-                                                                             : NET_BACKOFF_MAX)
-                              : NET_BACKOFF_MAX;
-            backoff = next_backoff(backoff, base, cap);
-            wait = jitter(&c->rnd, backoff);
+            double cap = shown_period(c);
+            if (cap < NET_BACKOFF_MAX)
+                cap = NET_BACKOFF_MAX;
+            backoff = next_backoff(backoff, NET_BACKOFF_MIN, cap);
+            double wait = jitter(&c->rnd, backoff);
+            retry_at = mono_now() + wait;
             if (c->need_net)
                 set_need_net(c);
             char msg[128];
@@ -860,14 +850,13 @@ static void *net_thread(void *arg)
             set_conn(c, CONN_RETRY, msg);
             LOGI("net: retry in %.1f s", wait);
         }
-        if (wait_for(c, wait))
+        if (wait_next(c, retry_at))
             break;
     }
     if (img_ok)
         pthread_join(img_th, NULL); /* stop is set: it ends within ~1 s */
     set_conn(c, CONN_STOPPED, NULL);
     LOGI("net: worker end");
-    sse_free(c->sp);
     free(c->body);
     free(c);
     return NULL;
@@ -880,27 +869,19 @@ int net_start(shared_t *sh, const pbm_config *cfg, pthread_t *th)
         return -1;
     c->sh = sh;
     c->cfg = *cfg;
-    if (c->cfg.sse_timeout_sec < 1)
-        c->cfg.sse_timeout_sec = 1;
-    if (c->cfg.poll_interval_sec < 1)
-        c->cfg.poll_interval_sec = 1;
     /* drop a trailing '/' so path joins stay clean */
     size_t l = strlen(c->cfg.server_url);
     while (l > 0 && c->cfg.server_url[l - 1] == '/')
         c->cfg.server_url[--l] = '\0';
     c->rnd = (unsigned)time(NULL) ^ (unsigned)(size_t)c;
-    c->sp = sse_new(sse_event, c, NET_BODY_MAX);
-    if (!c->sp) {
-        free(c);
-        return -1;
-    }
     pthread_mutex_lock(&sh->mu);
     c->net_gen_seen = sh->net_gen;
+    /* page_gen_seen != page_gen: the first sync copies shown_page */
+    c->page_gen_seen = sh->page_gen - 1;
     sh->stop = 0;
     pthread_mutex_unlock(&sh->mu);
     if (pthread_create(th, NULL, net_thread, c) != 0) {
         LOGE("net: pthread_create failed");
-        sse_free(c->sp);
         free(c);
         return -1;
     }

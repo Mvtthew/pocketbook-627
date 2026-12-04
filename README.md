@@ -1,6 +1,6 @@
 # pbmonitor
 
-An always-on monitoring dashboard for the **PocketBook Touch Lux 4 (PB627)**. It's a native InkView app that shows pages of widgets (tiles, line, bar and donut charts) served by a small server on your LAN. It updates by SSE or by polling at an interval you set, and keeps the device awake and on Wi-Fi while it runs.
+An always-on monitoring dashboard for the **PocketBook Touch Lux 4 (PB627)**. It's a native InkView app that shows pages of widgets (tiles, line, bar and donut charts) served by a small server on your LAN. It polls the page it shows, at the period the server sets for that page, and keeps the device awake and on Wi-Fi while it runs.
 
 | Overview | Trends |
 |---|---|
@@ -10,7 +10,7 @@ An always-on monitoring dashboard for the **PocketBook Touch Lux 4 (PB627)**. It
 
 ## Features
 - **Server-defined pages.** The server sends `pages[]` → `widgets[]` (`tile`, `line`, `bar`, `donut`). The device shows unknown widget types as a placeholder, so new types can be added on the server first.
-- **Sync modes.** `sse` holds a live stream with ping timeout and reconnect. `poll` checks at an interval and uses ETag/304, so a check where nothing changed costs almost nothing.
+- **Per-page polling.** The device asks only for the page it shows, at that page's `refreshSec` (default `poll_interval_sec`, never below `refresh_min_sec`), with a per-page ETag, so a check where that page did not change is a `304` and costs almost nothing. The map image is downloaded only while the map page is shown.
 - **Always on.** No auto-sleep or power-off while the app runs, Wi-Fi keepalive and automatic reconnect. The device's sleep settings are restored on exit.
 - **E-ink aware.** Partial refresh of the areas that changed only, a periodic full refresh against ghosting, and nothing redrawn when nothing changed.
 - **Header.** Page title, page `n/N`, connection state, last update time, and battery (`BAT 87%` / `CHG 87%`). The header turns black and shows `STALE` when data stops arriving.
@@ -27,8 +27,7 @@ cd device && ./build.sh device                 # -> device/dist/pbmonitor.app
 4. Create `<drive>/pbmonitor/pbmonitor.cfg` from [`device/pbmonitor.cfg.sample`](device/pbmonitor.cfg.sample):
    ```
    server_url = http://192.168.x.x:8080
-   mode = sse                # or poll
-   poll_interval_sec = 30
+   poll_interval_sec = 300   # for pages without refreshSec
    full_refresh_every = 20
    ```
 5. Eject the drive and open **pbmonitor** from Applications.
@@ -72,7 +71,7 @@ The log is written to `<drive>/pbmonitor/pbmonitor.log`.
 ## Repository
 | Path | What |
 |---|---|
-| [`server/`](server/README.md) | Node/TS demo server: `/api/state`, `/api/events` (SSE), `/api/health` |
+| [`server/`](server/README.md) | Node/TS demo server: `/api/state` (`?page=`, ETag/304), `/api/map.gray`, `/api/health` |
 | [`device/`](device/README.md) | C app: build (Docker + SDK_6.3.0 branch 6.5, B288), tests, install |
 | [`deploy/hetzner/`](deploy/hetzner/README.md) | Docker deployment to a Hetzner VM: `setup.sh`, `compose.yaml`, `update.sh` |
 | [`docs/protocol.md`](docs/protocol.md) | Server↔device contract (the source of truth) |

@@ -1,5 +1,6 @@
 /* test_state.c: state_parse (v2 pages, v1 tiles), widget_equal,
- * state_find_page, page_step, page_follow, weather/map, state_find_image. */
+ * state_find_page, page_step, page_follow, weather/map, state_find_image,
+ * page refreshSec, state_find_image_on_page. */
 #include "../src/state.h"
 #include "../src/image.h"
 #include "testutil.h"
@@ -900,7 +901,7 @@ static void test_find_image(void)
             CHECK_STR(w->src, "/first");
         }
         CHECK(w == &s->pages[1].widgets[1]);
-        /* img_main: set on that widget only */
+        /* img_main: set on that widget only (the only page with a valid map) */
         int n_main = 0;
         for (int i = 0; i < s->n_pages; i++)
             for (int j = 0; j < s->pages[i].n_widgets; j++)
@@ -910,7 +911,7 @@ static void test_find_image(void)
         CHECK_INT(s->pages[1].widgets[2].img_main, 0);
         state_free(s);
     }
-    /* two valid maps on two pages: only the first has img_main */
+    /* two valid maps on two pages: img_main on each page's first */
     s = parse("{\"pages\":["
               "{\"id\":\"p1\",\"widgets\":[{\"id\":\"a\",\"type\":\"map\","
               "\"src\":\"/one\",\"width\":10,\"height\":10}]},"
@@ -920,8 +921,12 @@ static void test_find_image(void)
     CHECK(s != NULL);
     if (s) {
         CHECK_INT(s->pages[0].widgets[0].img_main, 1);
-        CHECK_INT(s->pages[1].widgets[0].img_main, 0);
+        CHECK_INT(s->pages[1].widgets[0].img_main, 1);
         CHECK(state_find_image(s) == &s->pages[0].widgets[0]);
+        CHECK(state_find_image_on_page(s, 1) == &s->pages[1].widgets[0]);
+        /* img_owner names the page and widget the image is downloaded for */
+        CHECK_STR(s->pages[0].widgets[0].img_owner, "p1/a");
+        CHECK_STR(s->pages[1].widgets[0].img_owner, "p2/b");
         state_free(s);
     }
     s = parse("{\"pages\":[{\"id\":\"p\",\"widgets\":[{\"id\":\"a\",\"type\":\"map\","
@@ -936,6 +941,101 @@ static void test_find_image(void)
     CHECK(s != NULL);
     if (s) {
         CHECK(state_find_image(s) == NULL);
+        state_free(s);
+    }
+}
+
+/* Page refreshSec: an integer from a number, 0 when missing/invalid/<= 0. */
+static void test_refresh_sec(void)
+{
+    char err[128];
+    dash_state *s = parse(
+        "{\"pages\":["
+        "{\"id\":\"a\",\"refreshSec\":60},"
+        "{\"id\":\"b\"},"
+        "{\"id\":\"c\",\"refreshSec\":-5},"
+        "{\"id\":\"d\",\"refreshSec\":1e12},"
+        "{\"id\":\"e\",\"refreshSec\":\"60\"},"
+        "{\"id\":\"f\",\"refreshSec\":0},"
+        "{\"id\":\"g\",\"refreshSec\":90.9},"
+        "{\"id\":\"h\",\"refreshSec\":0.5}]}",
+        err, sizeof err);
+    CHECK(s != NULL);
+    if (s) {
+        CHECK_INT(s->n_pages, 8);
+        CHECK_INT(s->pages[0].refresh_sec, 60);    /* present */
+        CHECK_INT(s->pages[1].refresh_sec, 0);     /* missing */
+        CHECK_INT(s->pages[2].refresh_sec, 0);     /* negative */
+        CHECK_INT(s->pages[3].refresh_sec, 86400); /* huge: clamped */
+        CHECK_INT(s->pages[4].refresh_sec, 0);     /* string */
+        CHECK_INT(s->pages[5].refresh_sec, 0);     /* zero */
+        CHECK_INT(s->pages[6].refresh_sec, 90);    /* truncated */
+        CHECK_INT(s->pages[7].refresh_sec, 0);     /* below 1 */
+        state_free(s);
+    }
+    s = parse("{\"pages\":[{\"id\":\"x\",\"refreshSec\":86400},"
+              "{\"id\":\"y\",\"refreshSec\":86401},{\"id\":\"z\",\"refreshSec\":null}]}",
+              err, sizeof err);
+    CHECK(s != NULL);
+    if (s) {
+        CHECK_INT(s->pages[0].refresh_sec, 86400);
+        CHECK_INT(s->pages[1].refresh_sec, 86400);
+        CHECK_INT(s->pages[2].refresh_sec, 0);
+        state_free(s);
+    }
+    /* v1 has no page object: 0, even with refreshSec at the root */
+    s = parse("{\"refreshSec\":60,\"tiles\":[{\"id\":\"a\"}]}", err, sizeof err);
+    CHECK(s != NULL);
+    if (s) {
+        CHECK_INT(s->pages[0].refresh_sec, 0);
+        state_free(s);
+    }
+}
+
+static void test_find_image_on_page(void)
+{
+    char err[128];
+    CHECK(state_find_image_on_page(NULL, 0) == NULL);
+    /* p0: no map; p1: invalid map then two valid ones; p2: map without size */
+    dash_state *s = parse(
+        "{\"pages\":["
+        "{\"id\":\"p0\",\"widgets\":[{\"id\":\"t\"}]},"
+        "{\"id\":\"p1\",\"widgets\":["
+        "{\"id\":\"a\",\"type\":\"map\",\"src\":\"/huge\",\"width\":5000,\"height\":10},"
+        "{\"id\":\"b\",\"type\":\"map\",\"src\":\"/one\",\"width\":10,\"height\":10},"
+        "{\"id\":\"c\",\"type\":\"map\",\"src\":\"/two\",\"width\":10,\"height\":10}]},"
+        "{\"id\":\"p2\",\"widgets\":["
+        "{\"id\":\"d\",\"type\":\"map\",\"src\":\"/nosize\"}]},"
+        "{\"id\":\"p3\",\"widgets\":["
+        "{\"id\":\"e\",\"type\":\"weather\",\"src\":\"/x\",\"width\":10,\"height\":10},"
+        "{\"id\":\"f\",\"type\":\"map\",\"src\":\"/three\",\"width\":20,\"height\":20}]}]}",
+        err, sizeof err);
+    CHECK(s != NULL);
+    if (s) {
+        CHECK(state_find_image_on_page(s, 0) == NULL);
+        CHECK(state_find_image_on_page(s, 1) == &s->pages[1].widgets[1]);
+        CHECK(state_find_image_on_page(s, 2) == NULL);
+        /* not the first map of the document; still found, img_main per page */
+        CHECK(state_find_image_on_page(s, 3) == &s->pages[3].widgets[1]);
+        CHECK_INT(s->pages[3].widgets[1].img_main, 1);
+        CHECK_INT(s->pages[1].widgets[1].img_main, 1);
+        CHECK_INT(s->pages[1].widgets[2].img_main, 0);
+        CHECK_INT(s->pages[2].widgets[0].img_main, 0);
+        /* img_owner only on img_main maps */
+        CHECK_STR(s->pages[1].widgets[1].img_owner, "p1/b");
+        CHECK_STR(s->pages[3].widgets[1].img_owner, "p3/f");
+        CHECK_STR(s->pages[1].widgets[0].img_owner, "");
+        CHECK_STR(s->pages[1].widgets[2].img_owner, "");
+        CHECK_STR(s->pages[2].widgets[0].img_owner, "");
+        CHECK(state_find_image_on_page(s, -1) == NULL);
+        CHECK(state_find_image_on_page(s, 4) == NULL);
+        CHECK(state_find_image_on_page(s, 1) == state_find_image(s));
+        state_free(s);
+    }
+    s = parse("{\"tiles\":[{\"id\":\"a\"}]}", err, sizeof err);
+    CHECK(s != NULL);
+    if (s) {
+        CHECK(state_find_image_on_page(s, 0) == NULL);
         state_free(s);
     }
 }
@@ -989,6 +1089,8 @@ int main(void)
     test_weather();
     test_map();
     test_find_image();
+    test_refresh_sec();
+    test_find_image_on_page();
     test_equal_wx_map();
     return TEST_DONE("test_state");
 }

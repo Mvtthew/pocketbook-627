@@ -65,6 +65,15 @@ static int int_of(const cJSON *it, int lo, int hi, int dflt)
     return (int)d;
 }
 
+/* Page refreshSec: a number, truncated; <= 0 (or < 1 after truncation) is 0,
+ * more than 86400 is 86400; anything else 0. */
+static int refresh_of(const cJSON *it)
+{
+    if (!cJSON_IsNumber(it) || !(it->valuedouble >= 1))
+        return 0;
+    return int_of(it, 1, 86400, 0);
+}
+
 /* w/h: a number, truncated and cut to 1..PBM_MAX_SPAN; anything else 1. */
 static int span_of(const cJSON *it)
 {
@@ -316,6 +325,7 @@ static int parse_pages(dash_state *s, const cJSON *pages)
         copy_utf8(p->title, sizeof p->title, get_str(pg, "title"));
         p->cols = int_of(cJSON_GetObjectItemCaseSensitive(pg, "cols"), 0, 8, 0);
         p->rows = int_of(cJSON_GetObjectItemCaseSensitive(pg, "rows"), 0, 8, 0);
+        p->refresh_sec = refresh_of(cJSON_GetObjectItemCaseSensitive(pg, "refreshSec"));
         if (parse_widgets(p, cJSON_GetObjectItemCaseSensitive(pg, "widgets"), 0) < 0)
             return -1;
     }
@@ -381,10 +391,17 @@ dash_state *state_parse(const char *json, size_t len, char *err, size_t n)
     }
     for (int i = 0; i < s->n_pages; i++)
         s->n_widgets_all += s->pages[i].n_widgets;
-    /* only this map gets the downloaded image (protocol.md `### map`) */
-    widget_t *main_map = (widget_t *)state_find_image(s);
-    if (main_map)
-        main_map->img_main = 1;
+    /* only these maps get the downloaded image, one per page: the image is
+     * that of the shown page's map (protocol.md `### map`). img_owner names
+     * the widget an image was downloaded for (pbm_image.owner). */
+    for (int i = 0; i < s->n_pages; i++) {
+        widget_t *main_map = (widget_t *)state_find_image_on_page(s, i);
+        if (main_map) {
+            main_map->img_main = 1;
+            snprintf(main_map->img_owner, sizeof main_map->img_owner, "%s/%s", s->pages[i].id,
+                     main_map->id);
+        }
+    }
     return s;
 }
 
@@ -433,17 +450,27 @@ int page_follow(const dash_state *s, const char *id, int cur)
     return cur < 0 ? 0 : cur;
 }
 
+const widget_t *state_find_image_on_page(const dash_state *s, int page)
+{
+    if (!s || page < 0 || page >= s->n_pages)
+        return NULL;
+    const page_t *p = &s->pages[page];
+    for (int j = 0; j < p->n_widgets; j++) {
+        const widget_t *w = &p->widgets[j];
+        if (w->kind == W_MAP && w->src[0] && img_dims_ok(w->img_w, w->img_h))
+            return w;
+    }
+    return NULL;
+}
+
 const widget_t *state_find_image(const dash_state *s)
 {
     if (!s)
         return NULL;
     for (int i = 0; i < s->n_pages; i++) {
-        const page_t *p = &s->pages[i];
-        for (int j = 0; j < p->n_widgets; j++) {
-            const widget_t *w = &p->widgets[j];
-            if (w->kind == W_MAP && w->src[0] && img_dims_ok(w->img_w, w->img_h))
-                return w;
-        }
+        const widget_t *w = state_find_image_on_page(s, i);
+        if (w)
+            return w;
     }
     return NULL;
 }

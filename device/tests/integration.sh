@@ -4,17 +4,21 @@
 #   HOSTCLI=path tests/integration.sh   e.g. an ASan or TSan build
 # Needs: node + `npm install` done in server/, curl, python3.
 # The server always runs with WEATHER_SOURCE=fixture (no outside requests).
-# Checks:
-#   a) sse 8 s                      -> >= 5 STATE lines, 4 pages
-#   b) poll interval 5, 12 s        -> >= 2 STATE; with DEMO_INTERVAL_SEC=0 a 304 in debug log
-#   c) server killed 8 s, restarted -> CONN RETRY, then LIVE, then a new STATE
-#   d) PING_SEC=60, --timeout 10    -> timeout reconnect within ~12 s
+# Checks (the device only polls, one page at a time; protocol.md *Polling*):
+#   a) shown page weather (period 10 s), demo changing other pages every 1 s, 14 s
+#      -> exactly 1 STATE (4 pages), then a 304 for ?page=weather
+#   b) page switch: weather -> overview after 12 s (overview's last ok is 12 s old)
+#      -> a fetch at once and a STATE; a switch after 3 s (not due) -> no fetch
+#   c) server killed 8 s, restarted -> CONN RETRY, then LIVE, then a new STATE;
+#      no server at all -> RETRY stays between retries (no CONNECTING)
+#   d) the shown page overview changes every 1 s -> a STATE every period
 #   e) poll against a server that never answers -> net_stop still < 2 s
-#   f) sse: garbage + partial frames after a good one -> Last-Event-ID is the good id
-#   g) sse 10 s                     -> exactly one IMAGE w=734 h=864 bytes=634176 gray17=1
-#   h) poll interval 2, 12 s        -> exactly one IMAGE (an unchanged src is not fetched again)
-#   i) fake server: a good image (fetched once), a wrong-length one (IMGERR), and one
-#      that hangs mid-body (net_stop still < 2 s)
+#   g) map image only while the map page is shown: shown map -> exactly one IMAGE
+#      w=734 h=864 bytes=634176 gray17=1 (a 304 does not fetch it again); shown
+#      weather -> none; weather -> map after 3 s -> one IMAGE after the switch
+#   i) fake server that ignores ?page= and sends no ETag (an old server): a good
+#      image (fetched once), a wrong-length one (IMGERR), and one that hangs
+#      mid-body (net_stop still < 2 s)
 # Every run must stop in < 2000 ms and print no sanitizer report.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -38,8 +42,11 @@ start_server() { # env assignments as args
   (cd "$SERVER_DIR" && exec env PORT="$PORT" WEATHER_SOURCE=fixture "$@" ./node_modules/.bin/tsx src/index.ts) \
     >>"$WORK/server.log" 2>&1 &
   SRV_PID=$!
-  for _ in $(seq 1 100); do
-    curl -sf "$URL/api/health" >/dev/null 2>&1 && return 0
+  # health, then the map (the fixture weather and map pages settle at start-up,
+  # so a test does not see them change)
+  for _ in $(seq 1 150); do
+    curl -sf "$URL/api/health" >/dev/null 2>&1 && curl -sfI "$URL/api/map.gray" >/dev/null 2>&1 \
+      && { sleep 0.5; return 0; }
     sleep 0.2
   done
   echo "server did not start"; cat "$WORK/server.log"; exit 2
@@ -86,42 +93,60 @@ check_run() {
 count() { grep -c "$2" "$WORK/$1.out" || true; }
 show()  { sed 's/^/     | /' "$WORK/$1.out"; }
 
-# ---- a) SSE ---------------------------------------------------------------
-say "a) sse 8 s, demo every 1 s"
-start_server DEMO_INTERVAL_SEC=1
-run_cli a --url "$URL" --mode sse --seconds 8
+# Every page polled every 10 s (the server's minimum); the device floor is
+# lowered with --min.
+FAST="PAGE_REFRESH_SEC=overview=10,trends=10,weather=10,map=10"
+
+# ---- a) per-page 304 ---------------------------------------------------------
+say "a) weather shown, other pages change every 1 s, 14 s"
+start_server DEMO_INTERVAL_SEC=1 "$FAST"
+run_cli a --url "$URL" --min 2 --page weather --seconds 14 -v
 n=$(count a ' STATE ')
-[ "$n" -ge 5 ] && ok "a: $n STATE lines" || { bad "a: $n STATE lines (< 5)"; show a; }
-grep -q ' STATE .* pages=4 ' "$WORK/a.out" && ok "a: 4 pages" || { bad "a: no 'pages=4' STATE line"; show a; }
+[ "$n" -eq 1 ] && ok "a: exactly 1 STATE" || { bad "a: $n STATE lines, want 1"; show a; }
+grep -q ' STATE .* pages=4 widgets=[0-9]* page=weather changed=1$' "$WORK/a.out" \
+  && ok "a: 4 pages, fetched for weather" || { bad "a: no 'pages=4 ... page=weather' STATE"; show a; }
+n=$(grep -c "poll 304 not modified (page 'weather', \"weather\.[0-9]*\")" "$WORK/a.err" || true)
+[ "$n" -ge 1 ] && ok "a: $n x 304 for weather" || { bad "a: no 304 for weather"; tail -20 "$WORK/a.err"; }
+n=$(grep -c 'net: GET .*/api/state?page=weather' "$WORK/a.err" || true)
+m=$(grep -c 'net: GET ' "$WORK/a.err" || true)
+[ "$n" -eq 2 ] && [ "$m" -eq 2 ] && ok "a: 2 requests, both ?page=weather" \
+  || { bad "a: $m requests, $n for ?page=weather (want 2, 2)"; grep 'net: GET' "$WORK/a.err"; }
+grep -q ' IMAGE ' "$WORK/a.out" && { bad "a: map image fetched while weather was shown"; show a; }
 
-# ---- b) poll ---------------------------------------------------------------
-say "b) poll interval 5 for 12 s"
-run_cli b1 --url "$URL" --mode poll --interval 5 --seconds 12
-n=$(count b1 ' STATE ')
-[ "$n" -ge 2 ] && ok "b: $n STATE lines" || { bad "b: $n STATE lines (< 2)"; show b1; }
-stop_server
+# ---- b) page switch ----------------------------------------------------------
+say "b) weather, switch to overview after 12 s"
+run_cli b1 --url "$URL" --min 2 --page weather --switch-after 12 overview --seconds 15 -v
+t=$(awk '/ SHOW overview/{s=$1} s!="" && / STATE .* page=overview /{print $1 - s; exit}' "$WORK/b1.out")
+if [ -n "$t" ] && [ "$t" -le 1 ]; then ok "b: STATE for overview ${t} s after the switch"
+else bad "b: no STATE for overview within 1 s of the switch"; show b1; fi
+grep -q "net: page 'overview' shown, last ok 1[0-9] s ago, period 10 s" "$WORK/b1.err" \
+  && ok "b: worker saw the switch" || { bad "b: no 'page overview shown' log"; grep 'net:' "$WORK/b1.err" | tail; }
 
-say "b) poll with DEMO_INTERVAL_SEC=0 -> 304"
-start_server DEMO_INTERVAL_SEC=0
-run_cli b2 --url "$URL" --mode poll --interval 5 --seconds 12 -v
-n=$(grep -c 'poll 304' "$WORK/b2.err" || true)
-[ "$n" -ge 1 ] && ok "b: $n x 304 in debug log" || { bad "b: no 304 in debug log"; tail -20 "$WORK/b2.err"; }
+say "b) weather, switch to overview after 3 s (not due yet)"
+run_cli b2 --url "$URL" --min 2 --page weather --switch-after 3 overview --seconds 8 -v
 n=$(count b2 ' STATE ')
-[ "$n" -eq 1 ] && ok "b: exactly 1 STATE (unchanged state not republished)" \
-  || { bad "b: $n STATE lines, want 1"; show b2; }
+m=$(grep -c 'net: GET ' "$WORK/b2.err" || true)
+[ "$n" -eq 1 ] && [ "$m" -eq 1 ] && ok "b: no fetch before overview's period is over" \
+  || { bad "b: $n STATE, $m requests (want 1, 1)"; show b2; grep 'net: GET' "$WORK/b2.err"; }
+
+# ---- d) the shown page changes ----------------------------------------------
+say "d) overview shown (changes every 1 s), 23 s"
+run_cli d --url "$URL" --min 2 --page overview --seconds 23 -v
+n=$(count d ' STATE .* page=overview changed=1')
+[ "$n" -eq 3 ] && ok "d: 3 STATEs, one per 10 s period" || { bad "d: $n STATE lines, want 3"; show d; }
 stop_server
 
 # ---- c) server restart -----------------------------------------------------
-say "c) sse, server down for 8 s"
-start_server DEMO_INTERVAL_SEC=1
+say "c) server down for 8 s"
+start_server DEMO_INTERVAL_SEC=1 "$FAST"
 start=$SECONDS
-( "$HOSTCLI" --url "$URL" --mode sse --seconds 32 2>"$WORK/c.err"; echo "EXIT $?" ) |
+( "$HOSTCLI" --url "$URL" --min 2 --page overview --seconds 32 2>"$WORK/c.err"; echo "EXIT $?" ) |
   while IFS= read -r l; do echo "$((SECONDS - start)) $l"; done >"$WORK/c.out" &
 CLI_PID=$!
 sleep 3
 stop_server
 sleep 8
-start_server DEMO_INTERVAL_SEC=1
+start_server DEMO_INTERVAL_SEC=1 "$FAST"
 wait "$CLI_PID"
 rc=$(sed -n 's/.* EXIT \([0-9]*\)$/\1/p' "$WORK/c.out")
 check_run c "${rc:-1}"
@@ -131,18 +156,37 @@ if awk '/ CONN RETRY /{r=1} r&&/ CONN LIVE/{l=1} l&&/ STATE /{s=1} END{exit !s}'
 else
   bad "c: no RETRY -> LIVE -> STATE sequence"; show c
 fi
-stop_server
 
-# ---- d) dead-stream timeout ------------------------------------------------
-say "d) sse, PING_SEC=60, no demo, --timeout 10"
-start_server DEMO_INTERVAL_SEC=0 PING_SEC=60
-run_cli d --url "$URL" --mode sse --timeout 10 --seconds 20
-t=$(awk '/ CONN RETRY .*([Tt]imeout|too slow)/{print $1; exit}' "$WORK/d.out")
-if [ -n "$t" ] && [ "$t" -le 13 ]; then ok "d: timeout reconnect at ${t} s"
-else bad "d: no timeout reconnect within 13 s"; show d; fi
-if awk '/ CONN RETRY /{r=1} r&&/ CONN LIVE/{l=1} END{exit !l}' "$WORK/d.out"; then
-  ok "d: LIVE again after the reconnect"
-else bad "d: not LIVE again after the reconnect"; show d; fi
+say "c) no server at all, 9 s -> RETRY kept between retries"
+# fails at once, retries after 4-6 s: the header stays at RETRY until a
+# fetch succeeds, with no CONNECTING (and so no e-ink update) in between
+run_cli c2 --url "http://127.0.0.1:1" --min 2 --page overview --seconds 9
+n=$(grep -c 'net: RETRY -> CONNECTING' "$WORK/c2.err" || true)
+r=$(grep -c 'net: retry in' "$WORK/c2.err" || true)
+[ "$n" -eq 0 ] && [ "$r" -ge 2 ] && ok "c: $r retries, RETRY kept between them" \
+  || { bad "c: $n RETRY -> CONNECTING, $r retries (want 0, >= 2)"; tail -20 "$WORK/c2.err"; }
+
+# ---- g) map image only on the map page --------------------------------------
+say "g) map shown 13 s -> one map image"
+run_cli g1 --url "$URL" --min 2 --page map --seconds 13 -v
+n=$(count g1 ' IMAGE ')
+m=$(grep -cE ' IMAGE src=/api/map\.gray\?v=[0-9a-f]+ w=734 h=864 bytes=634176 gray17=1 owner=map/map$' "$WORK/g1.out" || true)
+[ "$n" -eq 1 ] && [ "$m" -eq 1 ] && ok "g: one 734x864 image, 16 grays" \
+  || { bad "g: $n IMAGE lines, $m as expected (want 1)"; show g1; tail -20 "$WORK/g1.err"; }
+grep -q ' IMGERR .' "$WORK/g1.out" && { bad "g: image error"; show g1; }
+grep -q "poll 304 not modified (page 'map'" "$WORK/g1.err" && ok "g: map page polled again (304)" \
+  || { bad "g: no second poll of the map page"; grep 'net:' "$WORK/g1.err" | tail; }
+
+say "g) weather shown 6 s -> no map image"
+run_cli g2 --url "$URL" --min 2 --page weather --seconds 6
+n=$(count g2 ' IMAGE ')
+[ "$n" -eq 0 ] && ok "g: no image off the map page" || { bad "g: $n IMAGE lines, want 0"; show g2; }
+
+say "g) weather, switch to map after 3 s -> one image after the switch"
+run_cli g3 --url "$URL" --min 2 --page weather --switch-after 3 map --seconds 8
+if awk '/ SHOW map/{s=1} / IMAGE /{if (s) i++; else e=1} END{exit !(i==1 && !e)}' "$WORK/g3.out"; then
+  ok "g: one IMAGE, after the switch"
+else bad "g: want exactly one IMAGE, after SHOW map"; show g3; fi
 stop_server
 
 # ---- e) stop during a hanging request --------------------------------------
@@ -158,71 +202,12 @@ while True:
 ' "$BH_PORT" &
 BH_PID=$!
 sleep 0.5
-run_cli e --url "http://127.0.0.1:$BH_PORT" --mode poll --interval 5 --seconds 3
+run_cli e --url "http://127.0.0.1:$BH_PORT" --interval 5 --seconds 3
 kill "$BH_PID" 2>/dev/null; wait "$BH_PID" 2>/dev/null; BH_PID=""
 
-# ---- f) Last-Event-ID only names a state that was applied -----------------
-say "f) sse: good state id 5, garbage id 9, partial id 11, close -> Last-Event-ID: 5"
-FK_PORT=$((PORT + 2))
-python3 -I -c '
-import socket, sys, threading
-port, rec = int(sys.argv[1]), sys.argv[2]
-s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-s.bind(("127.0.0.1", port)); s.listen(8)
-good = "{\"version\":%d,\"tiles\":[{\"id\":\"a\",\"value\":\"1\"}]}"
-head = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
-n = 0
-while True:
-    c, _ = s.accept(); n += 1
-    req = b""
-    while b"\r\n\r\n" not in req:
-        d = c.recv(4096)
-        if not d: break
-        req += d
-    lei = [l.split(b":", 1)[1].strip().decode() for l in req.split(b"\r\n")
-           if l.lower().startswith(b"last-event-id:")]
-    with open(rec, "a") as f: f.write("conn %d last-event-id %s\n" % (n, lei[0] if lei else "-"))
-    if n == 1:
-        c.sendall(head + ("id: 5\nevent: state\ndata: " + good % 5 + "\n\n"
-                          "id: 9\nevent: state\ndata: {garbage\n\n"
-                          "id: 11\nevent: state\ndata: {\"version\":11,").encode())
-        c.close()
-    else:
-        c.sendall(head + ("id: 12\nevent: state\ndata: " + good % 12 + "\n\n").encode())
-        threading.Timer(30, c.close).start()
-' "$FK_PORT" "$WORK/f.rec" &
-FK_PID=$!
-sleep 0.5
-run_cli f --url "http://127.0.0.1:$FK_PORT" --mode sse --seconds 9
-kill "$FK_PID" 2>/dev/null; wait "$FK_PID" 2>/dev/null
-if grep -q '^conn 1 last-event-id -$' "$WORK/f.rec" && grep -q '^conn 2 last-event-id 5$' "$WORK/f.rec"; then
-  ok "f: reconnect sent Last-Event-ID: 5"
-else
-  bad "f: wrong Last-Event-ID"; sed 's/^/     | /' "$WORK/f.rec" 2>/dev/null; show f
-fi
-n=$(count f ' STATE v=12 ')
-[ "$n" -eq 1 ] && ok "f: state of the 2nd stream applied" || { bad "f: no STATE v=12"; show f; }
-
-# ---- g) map image over SSE ---------------------------------------------------
-say "g) sse 10 s -> one map image"
-start_server DEMO_INTERVAL_SEC=1
-run_cli g --url "$URL" --mode sse --seconds 10
-n=$(count g ' IMAGE ')
-m=$(grep -cE ' IMAGE src=/api/map\.gray\?v=[0-9a-f]+ w=734 h=864 bytes=634176 gray17=1$' "$WORK/g.out" || true)
-[ "$n" -eq 1 ] && [ "$m" -eq 1 ] && ok "g: one 734x864 image, 16 grays" \
-  || { bad "g: $n IMAGE lines, $m as expected (want 1)"; show g; tail -20 "$WORK/g.err"; }
-grep -q ' IMGERR .' "$WORK/g.out" && { bad "g: image error"; show g; }
-
-# ---- h) poll: an unchanged src is not downloaded again ----------------------
-say "h) poll interval 2 for 12 s -> one map image"
-run_cli h --url "$URL" --mode poll --interval 2 --seconds 12
-n=$(count h ' IMAGE ')
-s=$(count h ' STATE ')
-[ "$n" -eq 1 ] && ok "h: one IMAGE over $s STATE lines" || { bad "h: $n IMAGE lines, want 1"; show h; }
-stop_server
-
 # ---- i) image errors and stop during an image download (fake server) -------
-# /api/state names one map (src given), with a new version every request;
+# /api/state (any query; no ETag, like an old server) names one map (src
+# given) on page m, with a new version every request;
 # /img/good is 12 bytes of 0x11 (4x3), /img/bad 11 bytes, /img/hang sends
 # headers and 2 bytes, then nothing.
 FI_PORT=$((PORT + 3))
@@ -241,7 +226,7 @@ class H(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
     def do_GET(self):
         with open(rec, "a") as f: f.write(self.path + "\n")
-        if self.path == "/api/state":
+        if self.path.split("?")[0] == "/api/state":
             ver[0] += 1
             doc = ("{\"version\":%d,\"pages\":[{\"id\":\"m\",\"widgets\":[{\"id\":\"m\","
                    "\"type\":\"map\",\"src\":\"%s\",\"width\":4,\"height\":3}]}]}" % (ver[0], src))
@@ -270,9 +255,9 @@ stop_fake() { kill "$FK_PID" 2>/dev/null; wait "$FK_PID" 2>/dev/null; FK_PID="";
 
 say "i) fake server: good image, polled every 1 s for 5 s"
 fake_img_server /img/good "$WORK/i1.rec"
-run_cli i1 --url "http://127.0.0.1:$FI_PORT" --mode poll --interval 1 --seconds 5
+run_cli i1 --url "http://127.0.0.1:$FI_PORT" --min 1 --interval 1 --seconds 5
 stop_fake
-n=$(count i1 ' IMAGE src=/img/good w=4 h=3 bytes=12 gray17=1$')
+n=$(count i1 ' IMAGE src=/img/good w=4 h=3 bytes=12 gray17=1 owner=m/m$')
 g=$(grep -c '^/img/good$' "$WORK/i1.rec" || true)
 s=$(count i1 ' STATE ')
 [ "$n" -eq 1 ] && [ "$g" -eq 1 ] && [ "$s" -ge 3 ] && ok "i: one IMAGE, one download, $s STATE lines" \
@@ -280,7 +265,7 @@ s=$(count i1 ' STATE ')
 
 say "i) fake server: image 1 byte short"
 fake_img_server /img/bad "$WORK/i2.rec"
-run_cli i2 --url "http://127.0.0.1:$FI_PORT" --mode poll --interval 1 --seconds 4
+run_cli i2 --url "http://127.0.0.1:$FI_PORT" --min 1 --interval 1 --seconds 4
 stop_fake
 grep -q ' IMGERR image is 11 bytes, expected 12$' "$WORK/i2.out" && ok "i: IMGERR for a short image" \
   || { bad "i: no IMGERR line"; show i2; }
@@ -290,7 +275,7 @@ grep -q 'img: /img/bad error: image is 11 bytes, expected 12, retry in' "$WORK/i
 
 say "i) fake server: image download hangs, stop"
 fake_img_server /img/hang "$WORK/i3.rec"
-run_cli i3 --url "http://127.0.0.1:$FI_PORT" --mode poll --interval 1 --seconds 3
+run_cli i3 --url "http://127.0.0.1:$FI_PORT" --min 1 --interval 1 --seconds 3
 stop_fake
 grep -q '^/img/hang$' "$WORK/i3.rec" && ok "i: the hanging download was running at stop" \
   || bad "i: no image request"

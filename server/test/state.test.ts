@@ -398,3 +398,53 @@ test("Rzeszów and °C are \\u escapes in getStateJson() and decode back", () =>
   const w = JSON.parse(json).pages[0].widgets[0];
   assert.deepEqual([w.title, w.unit], ["Rzeszów, Podkarpackie", "°C"]);
 });
+
+test("refreshSec: written after rows, cut to 10..86400, 0 or missing leaves it out", () => {
+  const store = new Store({
+    title: "T",
+    initialVersion: 1,
+    pages: [
+      { id: "a", title: "A", cols: 2, rows: 3, refreshSec: 60 },
+      { id: "b", title: "B", refreshSec: 0 },
+      { id: "c", title: "C", refreshSec: 3 },
+      { id: "d", title: "D", refreshSec: 999999 },
+      { id: "e", title: "E" },
+    ],
+  });
+  const pages = store.getState().pages;
+  assert.deepEqual(Object.keys(pages[0]!), ["id", "title", "cols", "rows", "refreshSec", "widgets"]);
+  assert.deepEqual(pages.map((p) => p.refreshSec), [60, undefined, 10, 86400, undefined]);
+  assert.equal("refreshSec" in pages[1]!, false);
+  assert.deepEqual(
+    DEMO_PAGES.map((p) => [p.id, p.refreshSec]),
+    [["overview", 60], ["trends", 300]],
+  );
+});
+
+test("page tags: rev moves only for the changed page; a new page moves every tag", () => {
+  const store = new Store({ title: "T", initialVersion: 10, pages: [{ id: "a", title: "A" }, { id: "b", title: "B" }] });
+  assert.equal(store.getPageTag("a"), "a.10");
+  assert.equal(store.getPageTag("b"), "b.10");
+  assert.equal(store.getPageTag("nope"), undefined);
+
+  store.update({ x: { page: "a", value: "1" } });
+  assert.equal(store.getVersion(), 11);
+  assert.equal(store.getPageTag("a"), "a.11");
+  assert.equal(store.getPageTag("b"), "b.10");
+
+  store.update({ x: { value: "1" } }); // no change
+  assert.equal(store.getPageTag("a"), "a.11");
+
+  store.update({ x: { value: "2" }, y: { page: "b", value: "1" } }); // both pages in one change
+  assert.equal(store.getPageTag("a"), "a.12");
+  assert.equal(store.getPageTag("b"), "b.12");
+
+  store.update({ y: { value: "2" } });
+  assert.equal(store.getPageTag("a"), "a.12");
+  assert.equal(store.getPageTag("b"), "b.13");
+
+  store.update({ z: { page: "c", value: "1" } }); // new page: the page list changed
+  assert.equal(store.getPageTag("a"), "a.14");
+  assert.equal(store.getPageTag("b"), "b.14");
+  assert.equal(store.getPageTag("c"), "c.14");
+});

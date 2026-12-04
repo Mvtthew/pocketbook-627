@@ -8,6 +8,7 @@
 /* An 8-bit gray image: w*h bytes in px, rows top to bottom, no padding. */
 typedef struct {
     char src[256];                   /* the widget src it was downloaded for */
+    char owner[130];                 /* that widget's img_owner (state.h), "" = unknown */
     int w, h;
     unsigned char *px;               /* malloc(w*h) */
 } pbm_image;

@@ -7,6 +7,7 @@
 
 #include "layout.h"
 #include "ui.h"
+#include "uipolicy.h"
 #include "widgets.h"
 
 #define HDR_H    100   /* header incl. the 2 px rule at the bottom */
@@ -32,6 +33,8 @@ static widget_t prev_w[LAYOUT_MAX_SHOWN];     /* memcpy'd, so widget_equal can m
 static rect prev_rects[LAYOUT_MAX_SHOWN];
 static char prev_page_id[65];
 static char prev_hdr[800], prev_ftr[64];
+static char prev_bat[16];                    /* battery text on the screen */
+static int prev_bat_pct = -1, prev_bat_chg;
 static unsigned prev_img_gen;                 /* widgets_image_gen() of the last push */
 
 static ifont *open_font(const char *name, const char *fallback, int size)
@@ -62,7 +65,9 @@ void ui_init(const pbm_config *cfg)
     first = 1;
     prev_has_state = 0;
     prev_shown = 0;
-    prev_page_id[0] = prev_hdr[0] = prev_ftr[0] = '\0';
+    prev_page_id[0] = prev_hdr[0] = prev_ftr[0] = prev_bat[0] = '\0';
+    prev_bat_pct = -1;
+    prev_bat_chg = 0;
     widgets_init();
 }
 
@@ -82,18 +87,18 @@ void ui_close(void)
 
 static const char *conn_label(const ui_status *s, char *buf, size_t n)
 {
+    char per[16];
+    ui_period_label(s->poll_interval, per, sizeof per);
     switch (s->conn) {
     case CONN_LIVE:
-        if (s->mode == MODE_SSE)
-            return "SSE \xE2\x97\x8F live";          /* U+25CF */
-        snprintf(buf, n, "POLL %ds", s->poll_interval);
+        snprintf(buf, n, "POLL %s", per);
         return buf;
     case CONN_CONNECTING:
-        /* Poll mode stays LIVE between good polls; it is CONNECTING again
+        /* The worker stays LIVE between good polls; it is CONNECTING again
          * only after a failure. Once data has arrived keep "POLL Ns" so the
          * retry does not repaint the header twice. */
-        if (s->mode == MODE_POLL && s->last_ok_wall) {
-            snprintf(buf, n, "POLL %ds", s->poll_interval);
+        if (s->last_ok_wall) {
+            snprintf(buf, n, "POLL %s", per);
             return buf;
         }
         return "CONNECTING";
@@ -109,6 +114,8 @@ typedef struct {
     const char *title;
     char right[64];
     char line2[320];
+    char pages[24];     /* "2/3" */
+    char bat[16];       /* "BAT 87%" */
     char info[48];      /* line 2 right: "2/3   BAT 87%" */
     int stale;
 } header_t;
@@ -124,12 +131,13 @@ static void header_build(header_t *h, const dash_state *st, const page_t *pg, in
     else
         h->title = (st && st->title[0]) ? st->title : "pbmonitor";
 
-    char pgs[24] = "", bat[16] = "";
+    h->pages[0] = h->bat[0] = '\0';
     if (st && st->n_pages > 1)
-        snprintf(pgs, sizeof pgs, "%d/%d", page + 1, st->n_pages);
+        snprintf(h->pages, sizeof h->pages, "%d/%d", page + 1, st->n_pages);
     if (s->battery >= 0)
-        snprintf(bat, sizeof bat, "%s %d%%", s->charging ? "CHG" : "BAT", s->battery);
-    snprintf(h->info, sizeof h->info, "%s%s%s", pgs, pgs[0] && bat[0] ? "   " : "", bat);
+        snprintf(h->bat, sizeof h->bat, "%s %d%%", s->charging ? "CHG" : "BAT", s->battery);
+    snprintf(h->info, sizeof h->info, "%s%s%s", h->pages,
+             h->pages[0] && h->bat[0] ? "   " : "", h->bat);
 
     h->stale = s->stale;
     if (s->stale)
@@ -137,10 +145,12 @@ static void header_build(header_t *h, const dash_state *st, const page_t *pg, in
     else
         snprintf(h->right, sizeof h->right, "%s", c);
 
+    /* the last change of the shown page, not the last check: a check that
+     * changes nothing must not change the header */
     char when[32] = "Not updated yet";
-    if (s->last_ok_wall) {
+    if (s->changed_wall) {
         struct tm tm;
-        time_t t = s->last_ok_wall;
+        time_t t = s->changed_wall;
         if (localtime_r(&t, &tm))
             strftime(when, sizeof when, "Updated %H:%M:%S", &tm);
     }
@@ -150,9 +160,11 @@ static void header_build(header_t *h, const dash_state *st, const page_t *pg, in
         snprintf(h->line2, sizeof h->line2, "%s", when);
 }
 
+/* Everything in the header but the battery (see ui_batt_redraw_due). */
 static void header_key(const header_t *h, char *buf, size_t n)
 {
-    snprintf(buf, n, "%d|%s|%s|%s|%s", h->stale, h->title, h->right, h->line2, h->info);
+    snprintf(buf, n, "%d|%s|%s|%s|%s|%d", h->stale, h->title, h->right, h->line2, h->pages,
+             h->bat[0] != 0);
 }
 
 static void header_draw(const header_t *h, int sw)
@@ -190,7 +202,7 @@ static void header_draw(const header_t *h, int sw)
 
 void ui_render(const dash_state *st, const ui_status *s, int force_full)
 {
-    static const ui_status none = { CONN_STARTING, MODE_POLL, 0, 0, 0, NULL, 0, -1, 0 };
+    static const ui_status none = { CONN_STARTING, 0, 0, 0, 0, NULL, 0, -1, 0 };
     if (!s)
         s = &none;
 
@@ -254,14 +266,19 @@ void ui_render(const dash_state *st, const ui_status *s, int force_full)
     unsigned img_gen = widgets_image_gen();
     if (!layout_changed)
         for (int i = 0; i < shown; i++)
-            if (!widget_equal(&prev_w[i], &pg->widgets[i]) ||
-                (pg->widgets[i].kind == W_MAP && img_gen != prev_img_gen)) {
+            if ((pg->widgets[i].kind == W_MAP && img_gen != prev_img_gen) ||
+                (!widget_equal(&prev_w[i], &pg->widgets[i]) &&
+                 !widgets_map_same_look(&prev_w[i], &pg->widgets[i]))) {
                 BBOX_ADD(rects[i].x, rects[i].y, rects[i].w + WIDGET_SHADOW,
                          rects[i].h + WIDGET_SHADOW);
                 nchanged++;
             }
-    int hdr_changed = strcmp(hkey, prev_hdr) != 0;
+    int hdr_changed = strcmp(hkey, prev_hdr) != 0 ||
+                      ui_batt_redraw_due(prev_bat_pct, prev_bat_chg, s->battery, s->charging);
     int ftr_changed = strcmp(fkey, prev_ftr) != 0;
+    /* a small battery change rides along with any other update */
+    if (!hdr_changed && (nchanged || ftr_changed) && strcmp(hdr.bat, prev_bat) != 0)
+        hdr_changed = 1;
     if (hdr_changed)
         BBOX_ADD(0, 0, sw, HDR_H);
     if (ftr_changed)
@@ -314,5 +331,11 @@ void ui_render(const dash_state *st, const ui_status *s, int force_full)
         memcpy(prev_rects, rects, shown * sizeof(rect));
     snprintf(prev_hdr, sizeof prev_hdr, "%s", hkey);
     snprintf(prev_ftr, sizeof prev_ftr, "%s", fkey);
+    /* the whole frame was drawn, so the battery on the panel is the new one
+     * wherever the header was pushed; a partial without the header cannot
+     * happen with a changed battery text (see above) */
+    snprintf(prev_bat, sizeof prev_bat, "%s", hdr.bat);
+    prev_bat_pct = s->battery;
+    prev_bat_chg = s->charging;
     prev_img_gen = img_gen;
 }

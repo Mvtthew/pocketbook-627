@@ -1,11 +1,21 @@
-/* hostcli.c: run the network worker on the host and print what the UI
- * would see.
+/* hostcli.c: run the network worker on the host, act as the UI for the
+ * shown page, and print what the UI would see.
  *
- *   pbm_hostcli --url U --mode poll|sse [--interval N] [--timeout N]
- *               [--seconds N] [-v]
+ *   pbm_hostcli --url U [--interval N] [--min N] [--page ID]
+ *               [--switch-after N ID] [--seconds N] [-v]
+ *
+ * --interval sets poll_interval_sec (period of pages without refreshSec),
+ * --min refresh_min_sec (the floor of a page's period). Both are used as
+ * given, without the cfg ranges, so tests can poll fast.
+ * The shown page is --page from the start (else the first page of the first
+ * state), followed by id across states like the app does; --switch-after N
+ * ID shows page ID after N seconds (a page turn). Each state taken and each
+ * switch goes through shared_show_page, as in main.c, so the map image of
+ * the shown page only is downloaded.
  *
  * Prints, on each seq change (checked every 200 ms):
- *   STATE v=<version> pages=<p> widgets=<w>
+ *   STATE v=<version> pages=<p> widgets=<w> page=<id fetched> changed=<0|1>
+ *   SHOW <id>         (a --switch-after page turn)
  *   CONN <state> <err>
  *   IMAGE src=<src> w=<w> h=<h> bytes=<n> gray17=<1 if every byte % 17 == 0>
  *   IMGERR <text>     (when the image error text changes; "" = cleared)
@@ -29,8 +39,8 @@ static void on_sig(int s) { (void)s; g_quit = 1; }
 
 static void usage(void)
 {
-    fprintf(stderr, "usage: pbm_hostcli --url U --mode poll|sse [--interval N] [--timeout N] "
-                    "[--seconds N] [-v]\n");
+    fprintf(stderr, "usage: pbm_hostcli --url U [--interval N] [--min N] [--page ID] "
+                    "[--switch-after N ID] [--seconds N] [-v]\n");
     exit(2);
 }
 
@@ -38,7 +48,8 @@ int main(int argc, char **argv)
 {
     pbm_config cfg;
     config_defaults(&cfg);
-    int seconds = 0, level = PBM_LOG_INFO, have_url = 0;
+    int seconds = 0, level = PBM_LOG_INFO, have_url = 0, switch_after = -1;
+    char want[65] = "", switch_to[65] = "";
 
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -50,15 +61,18 @@ int main(int argc, char **argv)
         } else if (!strcmp(a, "--url")) {
             snprintf(cfg.server_url, sizeof cfg.server_url, "%s", v);
             have_url = 1; i++;
-        } else if (!strcmp(a, "--mode")) {
-            if (!strcmp(v, "poll")) cfg.mode = MODE_POLL;
-            else if (!strcmp(v, "sse")) cfg.mode = MODE_SSE;
-            else usage();
-            i++;
         } else if (!strcmp(a, "--interval")) {
             cfg.poll_interval_sec = atoi(v); i++;
-        } else if (!strcmp(a, "--timeout")) {
-            cfg.sse_timeout_sec = atoi(v); i++;
+        } else if (!strcmp(a, "--min")) {
+            cfg.refresh_min_sec = atoi(v); i++;
+        } else if (!strcmp(a, "--page")) {
+            snprintf(want, sizeof want, "%s", v); i++;
+        } else if (!strcmp(a, "--switch-after")) {
+            if (i + 2 >= argc)
+                usage();
+            switch_after = atoi(v);
+            snprintf(switch_to, sizeof switch_to, "%s", argv[i + 2]);
+            i += 2;
         } else if (!strcmp(a, "--seconds")) {
             seconds = atoi(v); i++;
         } else {
@@ -80,6 +94,10 @@ int main(int argc, char **argv)
 
     shared_t sh;
     shared_init(&sh, 1);
+    if (want[0]) { /* shown before any state, as after a restart on that page */
+        snprintf(sh.shown_page, sizeof sh.shown_page, "%s", want);
+        sh.page_gen++;
+    }
     pthread_t th;
     if (net_start(&sh, &cfg, &th) != 0) {
         fprintf(stderr, "net_start failed\n");
@@ -89,9 +107,29 @@ int main(int argc, char **argv)
     unsigned last_seq = 0;
     conn_state last_conn = (conn_state)-1;
     char last_err[128] = "", last_img_err[128] = "";
-    double end = seconds > 0 ? mono_now() + seconds : 0;
+    double t_start = mono_now();
+    double end = seconds > 0 ? t_start + seconds : 0;
+    dash_state *cur = NULL; /* the "UI" state */
+    int cur_page = 0;
     while (!g_quit && (end == 0 || mono_now() < end)) {
         usleep(200 * 1000);
+        if (switch_after >= 0 && mono_now() - t_start >= switch_after) {
+            switch_after = -1;
+            snprintf(want, sizeof want, "%s", switch_to);
+            printf("SHOW %s\n", want);
+            int idx = state_find_page(cur, want);
+            if (idx >= 0) {
+                cur_page = idx;
+                shared_show_page(&sh, cur, cur_page);
+            } else { /* no such page (yet): show the id anyway */
+                pthread_mutex_lock(&sh.mu);
+                snprintf(sh.shown_page, sizeof sh.shown_page, "%s", want);
+                sh.page_gen++;
+                sh.img_want[0] = '\0';
+                pthread_cond_broadcast(&sh.cv);
+                pthread_mutex_unlock(&sh.mu);
+            }
+        }
         pthread_mutex_lock(&sh.mu);
         if (sh.seq == last_seq) {
             pthread_mutex_unlock(&sh.mu);
@@ -100,6 +138,9 @@ int main(int argc, char **argv)
         last_seq = sh.seq;
         dash_state *st = sh.pending;
         sh.pending = NULL;
+        char st_page[sizeof sh.pending_page];
+        memcpy(st_page, sh.pending_page, sizeof st_page);
+        int st_changed = sh.pending_page_changed;
         pbm_image *img = sh.img_pending;
         sh.img_pending = NULL;
         char img_err[128];
@@ -115,9 +156,14 @@ int main(int argc, char **argv)
             memcpy(last_err, err, sizeof last_err);
         }
         if (st) {
-            printf("STATE v=%lld pages=%d widgets=%d\n", st->version, st->n_pages,
-                   st->n_widgets_all);
-            state_free(st);
+            printf("STATE v=%lld pages=%d widgets=%d page=%s changed=%d\n", st->version,
+                   st->n_pages, st->n_widgets_all, st_page, st_changed);
+            state_free(cur);
+            cur = st;
+            cur_page = page_follow(cur, want, cur_page);
+            if (cur_page < cur->n_pages)
+                snprintf(want, sizeof want, "%s", cur->pages[cur_page].id);
+            shared_show_page(&sh, cur, cur_page);
         }
         if (img) {
             size_t n = (size_t)img->w * (size_t)img->h;
@@ -127,8 +173,8 @@ int main(int argc, char **argv)
                     g17 = 0;
                     break;
                 }
-            printf("IMAGE src=%s w=%d h=%d bytes=%zu gray17=%d\n", img->src, img->w, img->h, n,
-                   g17);
+            printf("IMAGE src=%s w=%d h=%d bytes=%zu gray17=%d owner=%s\n", img->src, img->w,
+                   img->h, n, g17, img->owner);
             img_free(img);
         }
         if (strcmp(img_err, last_img_err) != 0) {
@@ -145,6 +191,7 @@ int main(int argc, char **argv)
     pthread_mutex_unlock(&sh.mu);
     printf("STOPPED ms=%d\n", ms);
     shared_destroy(&sh);
+    state_free(cur);
     curl_global_cleanup();
     log_close();
     return 0;

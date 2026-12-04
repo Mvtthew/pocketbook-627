@@ -48,11 +48,25 @@ The log goes to `<drive>/pbmonitor/pbmonitor.log`.
 
 Install `dist/pbspike.app` the same way, with `server_url` set in
 `<drive>/pbmonitor/pbmonitor.cfg`, and start `pbspike` from Applications. It shows the
-firmware, model, sleep mode, whether `NetMgrPing` exists, the Wi-Fi connect result and
-`GET <server_url>/api/health`. Then it logs a heartbeat every 30 s to
-`<drive>/pbmonitor/spike.log`. **Menu** keeps it running; any other key restores the
-sleep settings and exits. Leave it running for a while with the cover closed or the
-screen idle, then send `spike.log` back.
+firmware, model, sleep mode, which power and network APIs the firmware exports, the
+Wi-Fi connect result and `GET <server_url>/api/health`. Then it logs a heartbeat every
+30 s to `<drive>/pbmonitor/spike.log`.
+
+The **Menu** key opens the experiment menu (tap an item):
+
+| item | what it does |
+| --- | --- |
+| *E1 Wi-Fi off 30 s / 120 s* | Wi-Fi off/on cycles (off, wait, on + connect + `GET /api/health`): timings, failures, a summary every 10 cycles |
+| *E2 suspend* (all variants, or *E2a*–*E2d*) | CPU suspend with the screen left as it is, 3 cycles of 60 s per variant: whether the wake timer fires, the clock gaps, Wi-Fi after the wake |
+| *E3 power_supply* | Dumps `/sys/class/power_supply/*`, then current/voltage samples with Wi-Fi on, off and on again |
+| *E4 Wi-Fi idle* | 60 min with Wi-Fi on and no `NetMgrPing`: does it stay connected? |
+| *Stop experiment* | Ends the running experiment |
+| *Exit* | Restores the sleep settings and ends the app |
+
+Only the menu's *Exit* ends the app; no key does (the power key must not end an E2
+run). With no experiment running, Left/Right step through the bitmap test screens.
+Each experiment ends with an `E1 RESULT` … `E4 RESULT` line in `spike.log`; send that
+file back.
 
 ## Usage
 
@@ -64,9 +78,14 @@ restores the previous sleep settings. Wi-Fi stays as it is.
 The app hides the firmware status bar (panel) and uses the whole 758x1024 screen. The
 header shows:
 - line 1: the page title (or the dashboard title), and the connection status on the right;
-- line 2: the time of the last update and any error, and on the right the page
-  (`2/3`, only with more than one page) and the battery (`BAT 87%`, or `CHG 87%` while
-  charging). The battery is read every 30 s.
+- line 1 right: `POLL 15m`, the shown page's refresh period (or `NO WIFI`, `RETRY`,
+  `CONNECTING`);
+- line 2: `Updated HH:MM:SS`, the time the shown page last **changed** (a check that
+  finds nothing new does not move it and does not touch the screen), and any error;
+  on the right the page (`2/3`, only with more than one page) and the battery
+  (`BAT 87%`, or `CHG 87%` while charging). The battery is read every 30 s. On its
+  own it redraws the header only when it moved by 5% or the charger was plugged in or
+  out; smaller changes show with the next redraw that happens anyway.
 
 ### Pages and widgets
 
@@ -84,9 +103,11 @@ page across updates; if the page disappears, it shows the nearest one.
 - `map`: a grayscale picture rendered by the server (with the demo server: a weather
   map 734x864, one page). The state only names it (`src`, `width`, `height`); the app
   downloads `<server_url><src>` (raw 8-bit gray, `GET /api/map.gray` in the protocol)
-  on a second worker thread with its own connection, beside the polling or the SSE
-  stream. It downloads only when `src` changes, and only the first `map` widget with a
-  valid `src` and size (at most 1024 px a side and 768 KiB). Until the image is there
+  on a second worker thread with its own connection, beside the polling. It downloads
+  only while the map's page is shown and its `src` differs from the image it has (at
+  once on a switch to that page), and only the first `map` widget of that page with a
+  valid `src` and size (at most 1024 px a side and 768 KiB). Leaving the page keeps
+  the image. Until the image is there
   the widget shows "loading map", or the download error while there is no image. A
   failed download is retried after 5 s, doubling up to 60 s; a new `src` is tried at
   once. The image must have exactly `width` x `height` bytes; anything else is an error.
@@ -103,18 +124,50 @@ the defaults. Format: `key = value`, `#` starts a comment.
 | key | default | meaning |
 | --- | --- | --- |
 | `server_url` | `http://192.168.1.10:8080` | Base URL of the server; a trailing `/` is removed |
-| `mode` | `sse` | `sse`: one long connection, updates at once. `poll`: one request every `poll_interval_sec` |
-| `poll_interval_sec` | `30` | Poll mode: seconds between requests (5–3600) |
-| `sse_timeout_sec` | `40` | SSE mode: reconnect if nothing arrives for this long (20–600). Keep it about 2.5× the server ping interval |
+| `poll_interval_sec` | `300` | Default seconds between requests, for pages whose server sends no `refreshSec` (5–86400) |
+| `refresh_min_sec` | `30` | Shortest refresh the app accepts from a page's `refreshSec` (5–3600) |
 | `full_refresh_every` | `20` | Full e-ink refresh after this many partial updates (1–1000). Lower it (e.g. `10`) if gray charts leave ghosting |
 | `log_level` | `info` | `error`, `warn`, `info` or `debug` |
+| `deep_idle` | `0` | `1` = deep idle: on long-period pages, Wi-Fi off and the device suspends between polls (see below) |
+| `deep_idle_min_sec` | `300` | Shortest page period that uses deep idle (60–86400) |
 
 Numbers outside their range are clamped. Bad lines are listed in the log and
-ignored. Changes take effect the next time the app starts.
+ignored. The app only polls: the old keys `mode` and `sse_timeout_sec` are
+ignored with a warning in the log. Changes take effect the next time the app starts.
 
-The header turns black with **STALE** when no data has arrived for
-`2 × poll_interval_sec + 20` s (poll) or `sse_timeout_sec` (SSE). If Wi-Fi is down,
+The app polls only the page it shows (`GET /api/state?page=<id>` with that page's
+ETag), every `refreshSec` of that page (or `poll_interval_sec`), never more often than
+`refresh_min_sec`. On a page switch it fetches at once if the page's last check is at
+least one period old.
+
+The header turns black with **STALE** when the shown page has not been checked for
+`2 × its period + 20` s.
+
+The screen is only updated when something on it changed: a partial update of the
+changed area, and a full (flashing) refresh on a page switch, a layout change, *Full
+redraw*, and after every `full_refresh_every` partial updates. A page switch draws the
+page at once from the data the app has; if the fetch that follows brings a change, a
+partial update shows it. While the app is idle it checks its queue every 5 s (every
+0.5 s for 10 s after a key, a page switch or a refresh, and while a map image is
+being downloaded). If Wi-Fi is down,
 the app turns it on and connects to the known network, at most once every 30 s.
+
+**Deep idle** (`deep_idle = 1`, off by default). When the shown page's period is at
+least `deep_idle_min_sec` (trends, weather and map with the demo server; not the 60 s
+overview), the last poll went well, no map image is on its way, the menu is closed and
+10 s have passed since the last key, the app turns Wi-Fi off (`NetDisconnect` +
+`WiFiPower(0)`), sets a hard timer for 15 s before the page is due and allows sleep
+(`iv_sleepmode(1)`). The firmware then suspends; the dashboard stays on the screen. The
+timer, or any key, wakes it: Wi-Fi comes back (about 6 s), the page is polled when due,
+and the app goes back to deep idle. Keys switch pages as usual; on a short-period page
+the app stays awake. If the reconnect after a wake fails twice in a row, deep idle is
+turned off until the app restarts. The header keeps showing LIVE during the planned
+reconnect, the battery is read on every wake, and the heartbeat (every 10 min by
+BOOTTIME) is checked on each entry and wake. Exiting during deep idle powers Wi-Fi back
+on (`WiFiPower(1)`). Log lines: `deep idle #N: ...` (entry),
+`deep idle wake (timer|key|...): slept X s by BOOTTIME, Y s by MONOTONIC`,
+`deep idle: reconnect ok in N ms`, and the heartbeat's `current N uA` and
+`deep idle on: N times, S s slept`.
 
 ### Controls
 
@@ -129,7 +182,7 @@ the app turns it on and connects to the known network, at most once every 30 s.
 full refresh, which clears e-ink ghosting.
 
 Waking the reader, or returning to the app from another one, redraws the screen and
-asks the server for fresh data at once.
+asks the server for fresh data if the shown page is due (*Refresh now* always asks).
 
 ### Log
 

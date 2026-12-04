@@ -60,12 +60,14 @@ typedef struct {
     /* map */
     char src[256];                   /* "/..." or "" (missing, invalid, > 255 bytes) */
     int img_w, img_h;                /* 0..PBM_IMG_MAX_SIDE+1; 0 = missing, MAX+1 = too large */
-    int img_main;                    /* 1 on the widget state_find_image returns */
+    int img_main;                    /* 1 on the widget state_find_image_on_page returns for its page */
+    char img_owner[130];             /* img_main only: "<page id>/<widget id>", else "" */
 } widget_t;
 
 typedef struct {
     char id[65], title[128];
     int cols, rows;                  /* grid; 0 = auto (layout_flow) */
+    int refresh_sec;                 /* refreshSec cut to 1..86400; 0 = missing/invalid/<= 0 (v1 too) */
     int n_widgets, n_widgets_total;  /* stored / valid in the document */
     widget_t *widgets;               /* calloc(min(array size, PBM_MAX_WIDGETS)) */
 } page_t;
@@ -95,5 +97,10 @@ int page_follow(const dash_state *s, const char *id, int cur);
  * widget order, with src[0] and img_dims_ok(img_w, img_h). NULL if none or
  * s is NULL. Points into s. */
 const widget_t *state_find_image(const dash_state *s);
+
+/* The same rule on page `page` only: its first W_MAP with src[0] and
+ * img_dims_ok. NULL if none, s is NULL or page is out of range. Points into
+ * s. Does not look at img_main. */
+const widget_t *state_find_image_on_page(const dash_state *s, int page);
 
 #endif

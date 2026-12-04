@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import http from "node:http";
 import { createServer, type MapImage } from "../src/server.js";
 import { Store } from "../src/state.js";
-import { openSse, parseEvents, startHarness, type Harness } from "./helpers.js";
+import { startHarness, type Harness } from "./helpers.js";
 
 const json = (res: Response): Promise<any> => res.json(); // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -171,92 +171,10 @@ describe("HTTP API", () => {
   });
 });
 
-describe("SSE /api/events", () => {
-  let h: Harness;
-  before(async () => {
-    h = await startHarness(1);
-  });
-  after(() => h.close());
-
-  test("first message: retry, then id/event/data with the full state on one line", async () => {
-    const conn = await openSse(`${h.base}/api/events`);
-    try {
-      assert.equal(conn.status, 200);
-      assert.match(conn.headers["content-type"]!, /^text\/event-stream/);
-      assert.equal(conn.headers["content-encoding"], undefined);
-      const raw = await conn.waitFor("event: state");
-      await conn.waitFor(/data: .*\n\n/);
-      assert.ok(conn.received().startsWith("retry: 5000\n\n"));
-      const [retry, ev] = parseEvents(conn.received());
-      assert.equal(retry!.retry, "5000");
-      assert.equal(ev!.id, String(h.store.getVersion()));
-      assert.equal(ev!.event, "state");
-      assert.deepEqual(JSON.parse(ev!.data!), h.store.getState());
-      assert.ok(raw.length > 0);
-    } finally {
-      conn.close();
-    }
-  });
-
-  test("sends a new state event on change and pings", async () => {
-    const conn = await openSse(`${h.base}/api/events`);
-    try {
-      await conn.waitFor(/data: .*\n\n/);
-      h.store.setTile("cpu", { value: "55" });
-      const v = h.store.getVersion();
-      await conn.waitFor(`id: ${v}\n`);
-      await conn.waitFor(/data: .*\n\n$/);
-      const last = parseEvents(conn.received()).at(-1)!;
-      assert.equal(JSON.parse(last.data!).pages[0].widgets[0].value, "55");
-      await conn.waitFor(": ping\n\n", 2500);
-    } finally {
-      conn.close();
-    }
-  });
-
-  test("Last-Event-ID equal to the current version skips the initial state", async () => {
-    const v = h.store.getVersion();
-    const conn = await openSse(`${h.base}/api/events`, { "Last-Event-ID": String(v) });
-    try {
-      await conn.waitFor("retry: 5000\n\n");
-      await new Promise((r) => setTimeout(r, 150));
-      assert.equal(conn.received().includes("event: state"), false);
-      h.store.setTile("cpu", { value: "1" });
-      await conn.waitFor(`id: ${v + 1}\n`);
-    } finally {
-      conn.close();
-    }
-  });
-
-  test("stale Last-Event-ID gets the current state immediately", async () => {
-    const conn = await openSse(`${h.base}/api/events`, { "Last-Event-ID": "1" });
-    try {
-      await conn.waitFor(`id: ${h.store.getVersion()}\n`);
-    } finally {
-      conn.close();
-    }
-  });
-
-  test("closed clients are unsubscribed", async () => {
-    const settle = async (n: number) => {
-      for (let i = 0; i < 100 && h.store.listenerCount("change") !== n; i++) await new Promise((r) => setTimeout(r, 10));
-    };
-    await settle(1); // let connections from earlier tests finish closing
-    const before = h.store.listenerCount("change");
-    assert.equal(before, 1); // the server's state size check
-    const conn = await openSse(`${h.base}/api/events`);
-    await conn.waitFor("event: state");
-    assert.equal(h.store.listenerCount("change"), before + 1);
-    conn.close();
-    await settle(before);
-    assert.equal(h.store.listenerCount("change"), before);
-  });
-});
-
 test("server logs a warning when the state JSON is over 256 KiB", () => {
   const store = new Store({ title: "T", initialVersion: 1 });
   const lines: string[] = [];
-  const server = createServer(store, { pingSec: 15, log: (m) => lines.push(m) });
+  const server = createServer(store, { log: (m) => lines.push(m) });
   try {
     assert.equal(lines.length, 0);
     // 32 widgets x 3 series x 120 values of ~19 chars ~ 220 KB; 2 pages > 256 KiB
@@ -300,7 +218,7 @@ describe("GET /api/map.gray", () => {
   let h: Harness;
   let image: MapImage | undefined;
   before(async () => {
-    h = await startHarness(15, { mapImage: () => image });
+    h = await startHarness({ mapImage: () => image });
   });
   after(() => h.close());
 
@@ -398,7 +316,7 @@ describe("GET /api/map.gray", () => {
 describe("GET /api/map.gray without the map", () => {
   test("404 when the option is missing or returns off", async () => {
     for (const opts of [{}, { mapImage: () => "off" as const }]) {
-      const h = await startHarness(15, opts);
+      const h = await startHarness(opts);
       try {
         const res = await fetch(`${h.base}/api/map.gray`);
         assert.equal(res.status, 404);
@@ -429,7 +347,7 @@ describe("POST auth (API_TOKEN)", () => {
   describe("token configured", () => {
     let h: Harness;
     before(async () => {
-      h = await startHarness(15, { apiToken: token });
+      h = await startHarness({ apiToken: token });
     });
     after(() => h.close());
 
@@ -465,5 +383,110 @@ describe("POST auth (API_TOKEN)", () => {
         await res.body?.cancel();
       }
     });
+  });
+});
+
+describe("GET /api/state?page= (per-page ETag)", () => {
+  let store: Store;
+  let server: http.Server;
+  let base: string;
+  before(async () => {
+    store = new Store({
+      title: "T",
+      initialVersion: 500,
+      pages: [
+        { id: "overview", title: "Overview", refreshSec: 60 },
+        { id: "weather", title: "Weather", refreshSec: 900 },
+      ],
+    });
+    store.update({ cpu: { page: "overview", value: "1" }, temp: { page: "weather", value: "5" } });
+    server = createServer(store, {});
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  });
+  after(
+    () =>
+      new Promise<void>((r) => {
+        server.closeAllConnections();
+        server.close(() => r());
+      }),
+  );
+
+  const get = (query: string, inm?: string, method = "GET") =>
+    fetch(`${base}/api/state${query}`, { method, headers: inm ? { "If-None-Match": inm } : {} });
+
+  test("200 with the full document and the page tag; refreshSec in pages", async () => {
+    const res = await get("?page=weather");
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("etag"), `"weather.${store.getVersion()}"`);
+    const body = await json(res);
+    assert.deepEqual(body, store.getState());
+    assert.deepEqual(body.pages.map((p: { refreshSec?: number }) => p.refreshSec), [60, 900]);
+  });
+
+  test("304 while other pages change, 200 with a new tag when the page changes", async () => {
+    const first = await get("?page=weather");
+    const etag = first.headers.get("etag")!;
+    await first.arrayBuffer();
+
+    store.setTile("cpu", { value: "2" });
+    store.setTile("cpu", { value: "3" });
+    const notModified = await get("?page=weather", etag);
+    assert.equal(notModified.status, 304);
+    assert.equal(notModified.headers.get("etag"), etag);
+    assert.equal((await notModified.arrayBuffer()).byteLength, 0);
+    assert.equal((await get("?page=weather", `W/${etag}`)).status, 304);
+    // the global tag and the overview tag did change
+    const ov = await get("?page=overview", `"overview.${store.getVersion() - 1}"`);
+    assert.equal(ov.status, 200);
+    assert.equal(ov.headers.get("etag"), `"overview.${store.getVersion()}"`);
+    await ov.arrayBuffer();
+
+    store.setTile("temp", { value: "6" });
+    const changed = await get("?page=weather", etag);
+    assert.equal(changed.status, 200);
+    const newTag = changed.headers.get("etag")!;
+    assert.equal(newTag, `"weather.${store.getVersion()}"`);
+    assert.notEqual(newTag, etag);
+    assert.equal((await json(changed)).pages[1].widgets[0].value, "6");
+    assert.equal((await get("?page=weather", newTag)).status, 304);
+  });
+
+  test("a new page changes every page tag", async () => {
+    const res = await get("?page=weather");
+    const etag = res.headers.get("etag")!;
+    await res.arrayBuffer();
+    store.setTile("extra", { page: "extra", value: "1" });
+    const after = await get("?page=weather", etag);
+    assert.equal(after.status, 200);
+    await after.arrayBuffer();
+  });
+
+  test("unknown page or no page: global version tag", async () => {
+    const global = `"${store.getVersion()}"`;
+    for (const q of ["?page=nope", "", "?page=", "?other=1"]) {
+      const res = await get(q);
+      assert.equal(res.status, 200, q);
+      assert.equal(res.headers.get("etag"), global, q);
+      await res.arrayBuffer();
+      assert.equal((await get(q, global)).status, 304, q);
+    }
+    // a page tag does not match the global tag
+    assert.equal((await get("", `"weather.${store.getVersion()}"`)).status, 200);
+  });
+
+  test("HEAD with ?page=: same headers, no body; 304 on a match", async () => {
+    const res = await get("?page=weather", undefined, "HEAD");
+    assert.equal(res.status, 200);
+    const etag = res.headers.get("etag")!;
+    assert.equal(etag, `"${store.getPageTag("weather")}"`);
+    assert.equal(Number(res.headers.get("content-length")), store.getStateJson().length);
+    assert.equal((await res.arrayBuffer()).byteLength, 0);
+    store.setTile("cpu", { value: "9" });
+    assert.equal((await get("?page=weather", etag, "HEAD")).status, 304);
+  });
+
+  test("/api/events is gone", async () => {
+    assert.equal((await fetch(`${base}/api/events`)).status, 404);
   });
 });

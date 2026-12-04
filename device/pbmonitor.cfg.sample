@@ -5,18 +5,23 @@
 # Base URL of the dashboard server (no path; a trailing / is removed).
 server_url = http://192.168.1.10:8080
 
-# How to get updates: sse (one long connection, instant) or poll.
-mode = sse
+# Default seconds between requests, for pages whose server sends no
+# refreshSec (5-86400).
+poll_interval_sec = 300
 
-# poll mode: seconds between requests (5-3600).
-poll_interval_sec = 30
-
-# sse mode: reconnect if nothing arrives for this many seconds (20-600; the server pings every 15 s).
-# Keep it about 2.5x the server's ping interval (15 s by default).
-sse_timeout_sec = 40
+# Shortest refresh the app accepts from a page's refreshSec (5-3600).
+refresh_min_sec = 30
 
 # Full e-ink refresh after this many partial updates (1-1000).
 full_refresh_every = 20
 
 # Log detail in pbmonitor.log: error, warn, info or debug.
 log_level = info
+
+# Deep idle (1 = on): on pages whose refresh period is at least
+# deep_idle_min_sec, turn Wi-Fi off and let the device suspend between
+# updates; a timer wakes it shortly before the next one, or press a key.
+deep_idle = 0
+
+# Shortest page period (seconds) that uses deep idle (60-86400).
+deep_idle_min_sec = 300

@@ -33,8 +33,8 @@ const BAR_TICKS = 6;
 
 /** Pages of the demo dashboard, in display order. */
 export const DEMO_PAGES: PageSpec[] = [
-  { id: "overview", title: "Overview", cols: 2 },
-  { id: "trends", title: "Trends", cols: 2 },
+  { id: "overview", title: "Overview", cols: 2, refreshSec: 60 },
+  { id: "trends", title: "Trends", cols: 2, refreshSec: 300 },
 ];
 
 function push<T>(arr: T[], v: T, max: number): void {

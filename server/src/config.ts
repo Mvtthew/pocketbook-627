@@ -1,4 +1,5 @@
 import { LEGEND_HEIGHT } from "./mapgeo.js";
+import { LIMITS, type PageSpec } from "./state.js";
 
 export const WEATHER_SOURCE_MODES = ["live", "fixture", "off"] as const;
 export type WeatherSourceMode = (typeof WEATHER_SOURCE_MODES)[number];
@@ -23,8 +24,8 @@ export interface Config {
   apiToken: string | undefined;
   port: number;
   host: string;
-  /** Seconds between `: ping` comments on SSE connections. */
-  pingSec: number;
+  /** Per-page `refreshSec` overrides from PAGE_REFRESH_SEC, page id -> seconds. */
+  pageRefreshSec: Record<string, number>;
   /** Seconds between demo data changes. 0 disables the demo generator. */
   demoIntervalSec: number;
   title: string;
@@ -103,6 +104,33 @@ function timeZoneFromEnv(env: NodeJS.ProcessEnv, name: string, fallback: string)
   return tz;
 }
 
+const PAGE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** `PAGE_REFRESH_SEC="map=900,weather=900,overview=60"`: page id -> seconds (10..86400). */
+function pageRefreshFromEnv(env: NodeJS.ProcessEnv, name: string): Record<string, number> {
+  const raw = env[name];
+  const out: Record<string, number> = {};
+  if (raw === undefined || raw.trim() === "") return out;
+  for (const part of raw.split(",")) {
+    const item = part.trim();
+    if (item === "") continue;
+    const m = /^([^=\s]+)\s*=\s*(\S+)$/.exec(item);
+    const n = m ? Number(m[2]) : NaN;
+    if (!m || !PAGE_ID_RE.test(m[1]!) || !Number.isInteger(n) || n < LIMITS.minRefreshSec || n > LIMITS.maxRefreshSec) {
+      throw new Error(
+        `${name} must be a comma-separated list of <page id>=<seconds ${LIMITS.minRefreshSec}..${LIMITS.maxRefreshSec}>, got "${raw}"`,
+      );
+    }
+    out[m[1]!] = n;
+  }
+  return out;
+}
+
+/** The page specs with `refreshSec` replaced from `overrides` (page id -> seconds); other pages are unchanged. */
+export function withPageRefresh<T extends PageSpec>(pages: T[], overrides: Record<string, number>): T[] {
+  return pages.map((p) => (Object.hasOwn(overrides, p.id) ? { ...p, refreshSec: overrides[p.id] } : p));
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const mapWidth = intFromEnv(env, "MAP_WIDTH", 734, 1, MAP_MAX_SIDE);
   const mapHeight = intFromEnv(env, "MAP_HEIGHT", 864, 1, MAP_MAX_SIDE);
@@ -118,7 +146,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     apiToken: env.API_TOKEN?.trim() || undefined,
     port: intFromEnv(env, "PORT", 8080, 0),
     host: env.HOST?.trim() || "0.0.0.0",
-    pingSec: intFromEnv(env, "PING_SEC", 15, 1),
+    pageRefreshSec: pageRefreshFromEnv(env, "PAGE_REFRESH_SEC"),
     demoIntervalSec: intFromEnv(env, "DEMO_INTERVAL_SEC", 10, 0),
     title: env.DASHBOARD_TITLE?.trim() || "Demo dashboard",
     weatherSource: enumFromEnv(env, "WEATHER_SOURCE", WEATHER_SOURCE_MODES, "live"),

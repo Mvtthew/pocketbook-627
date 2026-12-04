@@ -36,7 +36,6 @@ On start it prints the LAN addresses the device can use, e.g.
 | `API_TOKEN` | *(unset)* | When set, `POST /api/tiles/:id` needs `Authorization: Bearer <token>` (else `401`). GET endpoints stay open. Unset: POST is open and a warning is logged at start. Generate one with `openssl rand -hex 32`. |
 | `PORT` | `8080` | TCP port |
 | `HOST` | `0.0.0.0` | Bind address (all interfaces, so the device on the LAN can reach it) |
-| `PING_SEC` | `15` | Seconds between `: ping` comments on SSE connections |
 | `DEMO_INTERVAL_SEC` | `10` | Seconds between demo data changes; `0` fills the widgets once and never changes them |
 | `DASHBOARD_TITLE` | `Demo dashboard` | `title` field of the state |
 | `WEATHER_SOURCE` | `live` | `live` (Open-Meteo, RainViewer, EUMETView), `fixture` (fixed data from `fixtures/`, no outbound requests, both widgets complete before listening) or `off` (no weather and map pages; `/api/map.gray` is 404). Any other value is an error. |
@@ -49,6 +48,7 @@ On start it prints the LAN addresses the device can use, e.g.
 | `MAP_WIDTH` | `734` | Map image width, 1-1024 |
 | `MAP_HEIGHT` | `864` | Map image height, 304-1024 (the bottom 104 px are the legend, and at least 200 px of map must stay above it); width × height ≤ 786432 |
 | `MAP_BBOX` | `21.1,49.0,23.6,50.85` | `lonMin,latMin,lonMax,latMax`; widened around its centre to the map's aspect |
+| `PAGE_REFRESH_SEC` | *(unset)* | Per-page poll period overrides, `id=seconds` comma-separated, e.g. `map=900,weather=900,overview=60` (each 10-86400). Replaces the page's `refreshSec` (defaults: overview 60, trends 300, weather 900, map 900). An unknown page id logs a warning; a bad value is an error. |
 | `MAP_CLOUDS` | `eumetsat` | Cloud layer: `eumetsat` (EUMETView cloud mask), `grid` (Open-Meteo `cloud_cover` ≥ 50 % on the 6 × 7 grid) or `off` (no cloud layer) |
 
 Example: `PORT=9000 DEMO_INTERVAL_SEC=2 npm run dev`, or
@@ -146,8 +146,7 @@ What the sources turned out to be (checked 2026-12-04). The RainViewer and EUMET
 
 | Method | Path | |
 |---|---|---|
-| GET/HEAD | `/api/state` | Full state, `ETag` = version, `304` on `If-None-Match` |
-| GET | `/api/events` | SSE stream of `state` events plus `: ping` |
+| GET/HEAD | `/api/state` | Full state, `ETag` = version, `304` on `If-None-Match`. With `?page=<id>` the `ETag` is that page's tag (`"<id>.<rev>"`), so a `304` comes until that page changes |
 | GET | `/api/health` | `{"ok":true}` |
 | GET/HEAD | `/api/map.gray` | Map image, `width` × `height` bytes of 8-bit gray; `ETag` = hash, `304`, `503` before the first image, `404` when off |
 | POST | `/api/tiles/:id` | Set a widget by hand (testing); not for types `weather`/`map` or the ids `weather`/`map`. Needs `Authorization: Bearer $API_TOKEN` when `API_TOKEN` is set |
@@ -161,11 +160,9 @@ curl -i http://localhost:8080/api/state
 # conditional poll: 304 while nothing changed
 curl -i -H 'If-None-Match: "1796361172"' http://localhost:8080/api/state
 
-# SSE stream (-N turns off curl's buffering)
-curl -N http://localhost:8080/api/events
-
-# resume: no initial state if this is still the current version
-curl -N -H 'Last-Event-ID: 1796361172' http://localhost:8080/api/events
+# per-page poll: 304 until the weather page changes, whatever the other pages do
+curl -i 'http://localhost:8080/api/state?page=weather'
+curl -i -H 'If-None-Match: "weather.1796361172"' 'http://localhost:8080/api/state?page=weather'
 
 # set a tile by hand (creates it if unknown); with API_TOKEN set, every POST
 # below also needs: -H "Authorization: Bearer $API_TOKEN"
@@ -202,13 +199,13 @@ public VM see [`../deploy/hetzner/README.md`](../deploy/hetzner/README.md).
 
 - `src/index.ts` — entry point: config, demo timer, weather source, listen, shutdown
 - `src/config.ts` — env parsing
-- `src/state.ts` — `Store`: pages and widgets, normalization to the device limits, version, change events, ASCII-only JSON
+- `src/state.ts` — `Store`: pages and widgets, normalization to the device limits, version and per-page revs, change events, ASCII-only JSON
 - `src/demo.ts` — `DEMO_PAGES` and simulated tiles (CPU/RAM/Disk/Uptime/Build/Clock) and charts (CPU+RAM line, disk donut, requests bar, RAM line)
-- `src/server.ts` — HTTP routes, ETag/304, SSE, `/api/map.gray`
+- `src/server.ts` — HTTP routes, ETag/304 (global and per page), `/api/map.gray`
 - `src/weathersource.ts` — keeps the `weather` and `map` widgets up to date (timers, statuses, fixture mode)
 - `src/weather.ts` — Open-Meteo forecast → weather widget
 - `src/mapgeo.ts`, `src/mapsources.ts`, `src/mapcompose.ts`, `src/cities.ts` — map projection, layer fetchers with last-good caches, compositor
 - `assets/` — the voivodeship outline; `fixtures/` — source answers for tests and fixture mode (Open-Meteo captured, the rest synthetic)
 - `scripts/gray2png.ts` — `npm run map-png`
 - `scripts/make-fixtures.ts` — `npm run make-fixtures`, regenerates the synthetic fixtures
-- `test/` — `node:test` tests (store, limits, demo, state/304, SSE, POST, weather, map, weather source); no network
+- `test/` — `node:test` tests (store, limits, demo, state/304, per-page ETag, POST, weather, map, weather source); no network
