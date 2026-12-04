@@ -11,9 +11,12 @@
 #define PBM_MAX_BARS      24   /* bar: the first 24 values and labels are kept */
 #define PBM_MAX_SEGMENTS  6    /* donut: the first 6 segments are kept */
 #define PBM_MAX_SPAN      8    /* w/h cut to 1..8 here; layout_flow clamps to the grid */
+#define PBM_MAX_FACTS     6    /* weather: the first 6 facts with a label are kept */
+#define PBM_IMG_MAX_SIDE  1024 /* map: width, height 1..1024 */
+#define PBM_IMG_MAX_BYTES 786432 /* map: width * height at most this */
 
 typedef enum { ST_UNKNOWN, ST_OK, ST_WARN, ST_ERROR } tile_status;
-typedef enum { W_OTHER, W_TILE, W_LINE, W_BAR, W_DONUT } widget_kind;
+typedef enum { W_OTHER, W_TILE, W_LINE, W_BAR, W_DONUT, W_WEATHER, W_MAP } widget_kind;
 
 typedef struct {
     char label[32];
@@ -27,6 +30,10 @@ typedef struct {
     int shade;                       /* as in series_t */
     float value;                     /* >= 0; negative or not a number -> 0 */
 } segment_t;
+
+typedef struct {
+    char label[32], value[32];       /* weather fact; label never empty */
+} fact_t;
 
 /* Every widget_t comes from calloc and is written field by field, so unused
  * bytes are 0 and widget_equal can memcmp. Copy widgets with memcpy. */
@@ -43,6 +50,17 @@ typedef struct {
     int n_series;   series_t series[PBM_MAX_SERIES];        /* line, bar */
     int n_labels;   char labels[PBM_MAX_BARS][16];           /* bar categories */
     int n_segments; segment_t segments[PBM_MAX_SEGMENTS];   /* donut */
+    /* weather: series[0] only (first PBM_MAX_BARS values), labels, marks */
+    char icon[16];                   /* "" = no icon */
+    int night;                       /* 1 = moon instead of sun */
+    char condition[64];
+    int n_facts;    fact_t facts[PBM_MAX_FACTS];
+    int now;                         /* index into series[0], -1 = none */
+    int n_marks;    char marks[PBM_MAX_BARS][16];            /* "" draws nothing */
+    /* map */
+    char src[256];                   /* "/..." or "" (missing, invalid, > 255 bytes) */
+    int img_w, img_h;                /* 0..PBM_IMG_MAX_SIDE+1; 0 = missing, MAX+1 = too large */
+    int img_main;                    /* 1 on the widget state_find_image returns */
 } widget_t;
 
 typedef struct {
@@ -72,5 +90,10 @@ int page_step(int cur, int n, int dir);                    /* (cur+dir) wrapped 
 /* Page to show after a new state: the index of page id if it is there, else
  * cur clamped to 0..n_pages-1; 0 when s is NULL or has no pages. */
 int page_follow(const dash_state *s, const char *id, int cur);
+
+/* The map widget whose image is downloaded: the first W_MAP, in page and
+ * widget order, with src[0] and img_dims_ok(img_w, img_h). NULL if none or
+ * s is NULL. Points into s. */
+const widget_t *state_find_image(const dash_state *s);
 
 #endif

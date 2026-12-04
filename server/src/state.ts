@@ -3,8 +3,12 @@ import { EventEmitter } from "node:events";
 export const STATUSES = ["ok", "warn", "error", "unknown"] as const;
 export type Status = (typeof STATUSES)[number];
 
-export const WIDGET_TYPES = ["tile", "line", "bar", "donut"] as const;
+export const WIDGET_TYPES = ["tile", "line", "bar", "donut", "weather", "map"] as const;
 export type WidgetType = (typeof WIDGET_TYPES)[number];
+
+/** Types POST /api/tiles/:id may create; `weather` and `map` are written by the server only. */
+export const POST_TYPES = ["tile", "line", "bar", "donut"] as const satisfies readonly WidgetType[];
+export type PostType = (typeof POST_TYPES)[number];
 
 /** Device limits (docs/protocol.md). The Store cuts data to these. */
 export const LIMITS = {
@@ -21,16 +25,32 @@ export const LIMITS = {
   maxWidgetsPerPage: 32,
   /** Largest state document the device accepts (NET_BODY_MAX in device/src/net.c). */
   maxStateBytes: 256 * 1024,
+  maxFacts: 6,
+  /** Weather points, labels and marks (first ones kept). */
+  maxWeatherPoints: 24,
+  /** Map image width and height. */
+  maxImageSide: 1024,
+  /** Map image width × height. */
+  maxImageBytes: 786432,
 } as const;
 
 /** Widget types each type-specific patch field applies to; other fields apply to every type. */
 export const FIELD_TYPES = {
-  series: ["line", "bar"],
-  min: ["line", "bar"],
-  max: ["line", "bar"],
-  labels: ["bar"],
+  series: ["line", "bar", "weather"],
+  min: ["line", "bar", "weather"],
+  max: ["line", "bar", "weather"],
+  labels: ["bar", "weather"],
   segments: ["donut"],
   legend: ["line", "bar", "donut"],
+  icon: ["weather"],
+  night: ["weather"],
+  condition: ["weather"],
+  facts: ["weather"],
+  marks: ["weather"],
+  now: ["weather"],
+  src: ["map"],
+  width: ["map"],
+  height: ["map"],
 } as const satisfies Record<string, readonly WidgetType[]>;
 
 /** True if the type-specific patch field `key` applies to widgets of `type`. */
@@ -48,6 +68,11 @@ export interface Segment {
   label: string;
   value: number;
   shade?: number;
+}
+
+export interface Fact {
+  label: string;
+  value: string;
 }
 
 export interface WidgetBase {
@@ -97,7 +122,34 @@ export interface DonutWidget extends WidgetBase {
   legend?: boolean;
 }
 
-export type Widget = TileWidget | LineWidget | BarWidget | DonutWidget;
+export interface WeatherWidget extends WidgetBase {
+  type: "weather";
+  /** Current temperature, preformatted; "" when unknown. */
+  value: string;
+  unit?: string;
+  icon?: string;
+  night?: boolean;
+  condition?: string;
+  facts?: Fact[];
+  /** One series (the temperature), at most 24 values. */
+  series: Series[];
+  labels?: string[];
+  marks?: string[];
+  /** Index of the "now" point, 0-23. */
+  now?: number;
+  min?: number;
+  max?: number;
+}
+
+export interface MapWidget extends WidgetBase {
+  type: "map";
+  /** e.g. "/api/map.gray?v=<16 hex>"; absent while there is no image. */
+  src?: string;
+  width: number;
+  height: number;
+}
+
+export type Widget = TileWidget | LineWidget | BarWidget | DonutWidget | WeatherWidget | MapWidget;
 
 export interface Page {
   id: string;
@@ -136,6 +188,22 @@ export interface WidgetPatch {
   min?: number | null;
   max?: number | null;
   legend?: boolean;
+  /** weather: empty string removes it. */
+  icon?: string;
+  night?: boolean;
+  /** weather: empty string removes it. */
+  condition?: string;
+  /** weather: cut to 6; entries without a label are dropped. */
+  facts?: Fact[];
+  /** weather: cut to 24; a non-string becomes "". */
+  marks?: string[];
+  /** weather: an integer 0-23; anything else (or null) removes it. */
+  now?: number | null;
+  /** map: empty string or null removes it. */
+  src?: string | null;
+  /** map: cut to 1-1024. */
+  width?: number;
+  height?: number;
 }
 
 export interface PageSpec {
@@ -163,7 +231,8 @@ export function toAsciiJson(value: unknown): string {
 /** Key order of a widget on the wire (docs/protocol.md). */
 const WIDGET_KEYS = [
   "type", "id", "title", "w", "h", "value", "unit", "description", "series", "labels",
-  "segments", "min", "max", "legend", "status", "detail", "updatedAt",
+  "segments", "min", "max", "legend", "icon", "night", "condition", "facts", "marks", "now",
+  "src", "width", "height", "status", "detail", "updatedAt",
 ] as const;
 
 /** Every field any widget type can hold, used internally while patching. */
@@ -186,11 +255,18 @@ function normShade(shade: unknown): number | undefined {
   return typeof shade === "number" && Number.isFinite(shade) ? clampInt(shade, 0, LIMITS.maxShade) : undefined;
 }
 
-/** Cut series to the device limits: 3 series; line keeps the last 120 finite values, bar the first 24. */
+/**
+ * Cut series to the device limits: 3 series; line keeps the last 120 finite
+ * values, bar the first 24; weather keeps 1 series of the first 24.
+ */
 function normSeries(series: Series[], type: WidgetType): Series[] {
-  return series.slice(0, LIMITS.maxSeries).map((s) => {
+  const count = type === "weather" ? 1 : LIMITS.maxSeries;
+  return series.slice(0, count).map((s) => {
     const finite = s.values.filter((v) => typeof v === "number" && Number.isFinite(v));
-    const values = type === "bar" ? finite.slice(0, LIMITS.maxBars) : finite.slice(-LIMITS.maxLinePoints);
+    const values =
+      type === "bar" ? finite.slice(0, LIMITS.maxBars)
+      : type === "weather" ? finite.slice(0, LIMITS.maxWeatherPoints)
+      : finite.slice(-LIMITS.maxLinePoints);
     const out: Series = s.label !== undefined ? { label: s.label, values } : { values };
     const shade = normShade(s.shade);
     if (shade !== undefined) out.shade = shade;
@@ -210,6 +286,22 @@ function normSegments(segments: Segment[]): Segment[] {
   });
 }
 
+function normFacts(facts: unknown[]): Fact[] {
+  const out: Fact[] = [];
+  for (const f of facts) {
+    if (typeof f !== "object" || f === null) continue;
+    const { label, value } = f as Record<string, unknown>;
+    if (typeof label !== "string" || label === "") continue;
+    out.push({ label, value: typeof value === "string" ? value : "" });
+  }
+  return out.slice(0, LIMITS.maxFacts);
+}
+
+/** First `max` entries; a non-string becomes "". */
+function normStrings(list: unknown[], max: number): string[] {
+  return list.slice(0, max).map((l) => (typeof l === "string" ? l : ""));
+}
+
 /**
  * Apply one patch to a widget copy, normalizing to the device limits.
  * Type-specific fields (FIELD_TYPES) are applied only to the matching types.
@@ -221,7 +313,9 @@ function applyPatch(w: AnyWidget, patch: WidgetPatch): void {
     if (v === undefined || v === "") {
       // title, status and a tile's value are kept; the rest are optional and removed
       if (key === "title" || key === "status" || (key === "value" && w.type === "tile")) continue;
-      delete w[key];
+      // a weather value is required but may be empty (the device shows "--")
+      if (key === "value" && w.type === "weather") w.value = "";
+      else delete w[key];
     } else {
       w[key] = v;
     }
@@ -241,15 +335,51 @@ function applyPatch(w: AnyWidget, patch: WidgetPatch): void {
   }
   if (patch.legend !== undefined && fieldApplies("legend", w.type)) w.legend = patch.legend;
   if (patch.series !== undefined && fieldApplies("series", w.type)) w.series = normSeries(patch.series, w.type);
-  if (patch.labels !== undefined && fieldApplies("labels", w.type)) w.labels = patch.labels.slice(0, LIMITS.maxBars).map((l) => (typeof l === "string" ? l : ""));
+  if (patch.labels !== undefined && fieldApplies("labels", w.type)) {
+    w.labels = normStrings(patch.labels, w.type === "weather" ? LIMITS.maxWeatherPoints : LIMITS.maxBars);
+  }
   if (patch.segments !== undefined && fieldApplies("segments", w.type)) w.segments = normSegments(patch.segments);
+  // weather
+  for (const key of ["icon", "condition"] as const) {
+    if (!(key in patch) || !fieldApplies(key, w.type)) continue;
+    const v = patch[key];
+    if (typeof v === "string" && v !== "") w[key] = v;
+    else delete w[key];
+  }
+  if (patch.night !== undefined && fieldApplies("night", w.type)) w.night = patch.night;
+  if (patch.facts !== undefined && fieldApplies("facts", w.type)) w.facts = normFacts(patch.facts);
+  if (patch.marks !== undefined && fieldApplies("marks", w.type)) w.marks = normStrings(patch.marks, LIMITS.maxWeatherPoints);
+  if ("now" in patch && fieldApplies("now", w.type)) {
+    const v = patch.now;
+    if (typeof v === "number" && Number.isInteger(v) && v >= 0 && v < LIMITS.maxWeatherPoints) w.now = v;
+    else delete w.now;
+  }
+  // map
+  if ("src" in patch && fieldApplies("src", w.type)) {
+    const v = patch.src;
+    if (typeof v === "string" && v !== "") w.src = v;
+    else delete w.src;
+  }
+  // Each side is clamped here; width × height <= maxImageBytes is checked by
+  // loadConfig (MAP_WIDTH/MAP_HEIGHT), since map widgets are set only by the
+  // server (POST refuses them) and the size must match the served image.
+  for (const key of ["width", "height"] as const) {
+    const v = patch[key];
+    if (typeof v === "number" && fieldApplies(key, w.type)) w[key] = clampInt(v, 1, LIMITS.maxImageSide);
+  }
 }
 
 function newWidget(id: string, type: WidgetType, nowIso: string): AnyWidget {
   const w: AnyWidget = { type, id, title: id, status: "unknown", updatedAt: nowIso };
   if (type === "tile") w.value = "";
   else if (type === "donut") w.segments = [];
-  else w.series = [];
+  else if (type === "weather") {
+    w.value = "";
+    w.series = [];
+  } else if (type === "map") {
+    w.width = 1;
+    w.height = 1;
+  } else w.series = [];
   return w;
 }
 

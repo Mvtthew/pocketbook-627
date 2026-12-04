@@ -2,6 +2,7 @@
 #ifndef PBM_CHART_H
 #define PBM_CHART_H
 
+#include "layout.h"   /* rect */
 #include "state.h"
 
 #define CHART_N_PALETTE 6
@@ -50,5 +51,38 @@ int chart_donut_index(int dx, int dy, const float *ends, int n);
  * not a chart): series labels (line, bar) or segment labels (donut), in order,
  * empty labels left out, at most max. Returns the count. */
 int chart_legend(const widget_t *w, chart_entry *out, int max);
+
+/* Regions of a weather widget body. A region with w == 0 or h == 0 is not
+ * drawn (all its fields are 0). */
+typedef struct {
+    rect icon;     /* square, top left */
+    rect temp;     /* right of the icon, upper part */
+    rect cond;     /* right of the icon, under temp */
+    rect facts;    /* full width, fact_rows * row_h tall */
+    rect chart;    /* full width, the rest; at least WX_MIN_CHART_H tall */
+    rect labels;   /* full width, row_h tall, right under the chart */
+    int fact_rows, fact_cols;   /* 0 when there are no facts */
+} wx_layout;
+
+#define WX_GAP          8     /* between the top, facts and chart blocks */
+#define WX_MIN_CHART_H  120
+#define WX_ICON_MAX     260   /* largest icon side */
+
+/* Lay out a weather body in x, y, w, h. From the top:
+ *   - the icon square, side min(h * 3 / 10, WX_ICON_MAX, w / 2); temp (the
+ *     upper 60 %) and cond (the rest) beside it, to the right edge;
+ *   - the facts: 1 column, or 2 when n_facts > 3, row_h per row;
+ *   - the chart (the rest) and the labels row (row_h) under it.
+ * When the chart would be less than WX_MIN_CHART_H tall the facts are
+ * dropped; when it still is, the chart and labels are dropped instead (and
+ * the facts are kept if they fit). Facts that do not fit are dropped.
+ * n_facts < 0 counts as 0, row_h < 1 as 1. Nothing is negative; w or h <= 0
+ * gives an all-zero layout. */
+void chart_weather_layout(int x, int y, int w, int h, int n_facts, int row_h,
+                          wx_layout *out);
+
+/* x of the "now" point: -1 when now < 0 or now >= n, else
+ * chart_x(now, n, x0, w). */
+int chart_now_x(int now, int n, int x0, int w);
 
 #endif

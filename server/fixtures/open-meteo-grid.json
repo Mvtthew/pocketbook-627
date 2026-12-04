@@ -1,0 +1,1177 @@
+[
+  {
+    "latitude": 48.991283,
+    "longitude": 21.09871,
+    "generationtime_ms": 0.045180320739746094,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 358.0,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": -0.4,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 45
+    }
+  },
+  {
+    "latitude": 48.98829,
+    "longitude": 21.574432,
+    "generationtime_ms": 0.038504600524902344,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 216.0,
+    "location_id": 1,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": 0.7,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 33
+    }
+  },
+  {
+    "latitude": 49.00814,
+    "longitude": 22.097656,
+    "generationtime_ms": 0.03790855407714844,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 337.0,
+    "location_id": 2,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": 0.9,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 7
+    }
+  },
+  {
+    "latitude": 48.993046,
+    "longitude": 22.598068,
+    "generationtime_ms": 0.037789344787597656,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 630.0,
+    "location_id": 3,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": 0.7,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 5
+    }
+  },
+  {
+    "latitude": 48.999466,
+    "longitude": 23.085342,
+    "generationtime_ms": 0.046372413635253906,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 700.0,
+    "location_id": 4,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": -1.3,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 69
+    }
+  },
+  {
+    "latitude": 48.995773,
+    "longitude": 23.597229,
+    "generationtime_ms": 0.0514984130859375,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 829.0,
+    "location_id": 5,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": -1.5,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 85
+    }
+  },
+  {
+    "latitude": 49.287205,
+    "longitude": 21.0905,
+    "generationtime_ms": 0.06270408630371094,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 614.0,
+    "location_id": 6,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": -0.4,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 41
+    }
+  },
+  {
+    "latitude": 49.29315,
+    "longitude": 21.605637,
+    "generationtime_ms": 0.044465065002441406,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 469.0,
+    "location_id": 7,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": -0.6,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 54
+    }
+  },
+  {
+    "latitude": 49.296604,
+    "longitude": 22.120865,
+    "generationtime_ms": 0.03600120544433594,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 710.0,
+    "location_id": 8,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": -1.9,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 66
+    }
+  },
+  {
+    "latitude": 49.30521,
+    "longitude": 22.611343,
+    "generationtime_ms": 0.03635883331298828,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 521.0,
+    "location_id": 9,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": -1.0,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 49.29543,
+    "longitude": 23.090118,
+    "generationtime_ms": 0.04184246063232422,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 693.0,
+    "location_id": 10,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": -1.4,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 49.291714,
+    "longitude": 23.605331,
+    "generationtime_ms": 0.035881996154785156,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 326.0,
+    "location_id": 11,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": 0.8,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 49.599632,
+    "longitude": 21.093414,
+    "generationtime_ms": 0.03838539123535156,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 575.0,
+    "location_id": 12,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": -1.9,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 91
+    }
+  },
+  {
+    "latitude": 49.605564,
+    "longitude": 21.612106,
+    "generationtime_ms": 0.03457069396972656,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 339.0,
+    "location_id": 13,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": -0.7,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 49.60025,
+    "longitude": 22.094269,
+    "generationtime_ms": 0.0476837158203125,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 307.0,
+    "location_id": 14,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": 0.0,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 49.601345,
+    "longitude": 22.613022,
+    "generationtime_ms": 0.047326087951660156,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 452.0,
+    "location_id": 15,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": -0.5,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 49.60768,
+    "longitude": 23.106888,
+    "generationtime_ms": 0.041604042053222656,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 299.0,
+    "location_id": 16,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": 0.5,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 49.595646,
+    "longitude": 23.588745,
+    "generationtime_ms": 0.06866455078125,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 286.0,
+    "location_id": 17,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": 0.4,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 49.895874,
+    "longitude": 21.085052,
+    "generationtime_ms": 0.03635883331298828,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 324.0,
+    "location_id": 18,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": -0.7,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 49.90183,
+    "longitude": 21.607193,
+    "generationtime_ms": 0.03147125244140625,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 367.0,
+    "location_id": 19,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": -0.9,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 49.896545,
+    "longitude": 22.09253,
+    "generationtime_ms": 0.030755996704101562,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 244.0,
+    "location_id": 20,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": 0.2,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 49.90526,
+    "longitude": 22.58957,
+    "generationtime_ms": 0.04303455352783203,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 265.0,
+    "location_id": 21,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": 0.2,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 49.903946,
+    "longitude": 23.111862,
+    "generationtime_ms": 0.0324249267578125,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 208.0,
+    "location_id": 22,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": 0.6,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 49.891888,
+    "longitude": 23.596893,
+    "generationtime_ms": 0.029087066650390625,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 308.0,
+    "location_id": 23,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": 0.0,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 50.201332,
+    "longitude": 21.113525,
+    "generationtime_ms": 0.02872943878173828,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 194.0,
+    "location_id": 24,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": 0.0,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 50.198246,
+    "longitude": 21.602203,
+    "generationtime_ms": 0.02753734588623047,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 198.0,
+    "location_id": 25,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": 0.2,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 50.19296,
+    "longitude": 22.090775,
+    "generationtime_ms": 0.02872943878173828,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 221.0,
+    "location_id": 26,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": 0.2,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 50.201687,
+    "longitude": 22.59114,
+    "generationtime_ms": 0.02753734588623047,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 179.0,
+    "location_id": 27,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": 0.5,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 50.208107,
+    "longitude": 23.09166,
+    "generationtime_ms": 0.08344650268554688,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 235.0,
+    "location_id": 28,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": 0.4,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 50.204353,
+    "longitude": 23.617447,
+    "generationtime_ms": 0.03254413604736328,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 260.0,
+    "location_id": 29,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": 0.5,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 50.497845,
+    "longitude": 21.105194,
+    "generationtime_ms": 0.028371810913085938,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 188.0,
+    "location_id": 30,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": -0.0,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 50.494785,
+    "longitude": 21.597153,
+    "generationtime_ms": 0.02872943878173828,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 212.0,
+    "location_id": 31,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": 0.0,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 50.50578,
+    "longitude": 22.100815,
+    "generationtime_ms": 0.02872943878173828,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 189.0,
+    "location_id": 32,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": 0.3,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 50.498257,
+    "longitude": 22.592712,
+    "generationtime_ms": 0.030517578125,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 213.0,
+    "location_id": 33,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": 0.2,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 50.504646,
+    "longitude": 23.096603,
+    "generationtime_ms": 0.031828880310058594,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 340.0,
+    "location_id": 34,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": -0.3,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 50.508747,
+    "longitude": 23.600601,
+    "generationtime_ms": 0.0400543212890625,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 248.0,
+    "location_id": 35,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": 0.5,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 50.794495,
+    "longitude": 21.096756,
+    "generationtime_ms": 0.03254413604736328,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 331.0,
+    "location_id": 36,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": -1.0,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 50.807785,
+    "longitude": 21.603745,
+    "generationtime_ms": 0.0324249267578125,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 218.0,
+    "location_id": 37,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": -0.1,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 50.802486,
+    "longitude": 22.099106,
+    "generationtime_ms": 0.03135204315185547,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 239.0,
+    "location_id": 38,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": -0.2,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 50.794933,
+    "longitude": 22.594315,
+    "generationtime_ms": 0.08559226989746094,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 304.0,
+    "location_id": 39,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": -0.5,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 50.801323,
+    "longitude": 23.101608,
+    "generationtime_ms": 0.0629425048828125,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 199.0,
+    "location_id": 40,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": 0.3,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  },
+  {
+    "latitude": 50.80538,
+    "longitude": 23.609009,
+    "generationtime_ms": 0.07402896881103516,
+    "utc_offset_seconds": 3600,
+    "timezone": "Europe/Warsaw",
+    "timezone_abbreviation": "GMT+1",
+    "elevation": 227.0,
+    "location_id": 41,
+    "current_units": {
+      "time": "iso8601",
+      "interval": "seconds",
+      "temperature_2m": "°C",
+      "precipitation": "mm",
+      "rain": "mm",
+      "snowfall": "cm",
+      "cloud_cover": "%"
+    },
+    "current": {
+      "time": "2026-12-04T10:30",
+      "interval": 900,
+      "temperature_2m": 0.2,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "cloud_cover": 100
+    }
+  }
+]

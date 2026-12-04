@@ -34,6 +34,8 @@ void shared_destroy(shared_t *sh)
 {
     state_free(sh->pending);
     sh->pending = NULL;
+    img_free(sh->img_pending);
+    sh->img_pending = NULL;
     pthread_cond_destroy(&sh->cv);
     pthread_mutex_destroy(&sh->mu);
 }

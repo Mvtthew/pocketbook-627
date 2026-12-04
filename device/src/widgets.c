@@ -6,6 +6,9 @@
 #include <string.h>
 
 #include "chart.h"
+#include "icon.h"
+#include "image.h"
+#include "log.h"
 #include "widgets.h"
 
 #define PAD       10          /* inside a cell */
@@ -35,6 +38,21 @@ static ifont *f_title;        /* bold 24: title, badge, chart headline */
 static ifont *f_val[N_VAL_FONTS];
 static ifont *f_r24;          /* unit */
 static ifont *f_r20;          /* description, detail, legend, labels */
+static ifont *f_big;          /* bold 96: weather temperature (falls back to f_val[0]) */
+
+/* The downloaded map image (protocol.md `### map`). bm is an 8 bpp bitmap
+ * for DrawBitmap (from NewBitmap8, or built by hand when that fails or
+ * returns another size); only when that malloc fails too is bm NULL and
+ * px (w*h bytes) kept for the run-drawing fallback. */
+static struct {
+    char src[256];
+    int w, h;
+    ibitmap *bm;
+    unsigned char *px;
+    char err[128];
+    int body_shown;      /* the last img_main map drawn showed text, not the image */
+    unsigned gen;
+} img;
 
 static ifont *open_font(const char *name, const char *fallback, int size)
 {
@@ -64,17 +82,109 @@ void widgets_init(void)
         f_val[i] = open_font(FONT_B, DEFAULTFONTB, val_sizes[i]);
     f_r24 = open_font(FONT_R, DEFAULTFONT, 24);
     f_r20 = open_font(FONT_R, DEFAULTFONT, 20);
+    f_big = OpenFont(FONT_B, 96, 1);
+    if (!f_big)
+        LOGW("font %s 96 did not open, weather uses %d", FONT_B, val_sizes[0]);
+}
+
+static void image_drop(void)
+{
+    free(img.bm);        /* NewBitmap8 or by hand: one malloc'd block (header + data[]) */
+    free(img.px);
+    img.bm = NULL;
+    img.px = NULL;
+    img.src[0] = '\0';
+    img.w = img.h = 0;
+}
+
+void widgets_set_image(pbm_image *im)
+{
+    if (!im)
+        return;
+    image_drop();
+    if (!im->px || !img_dims_ok(im->w, im->h)) {
+        LOGW("img: bad image %dx%d dropped", im->w, im->h);
+        img_free(im);
+        img.gen++;
+        return;
+    }
+    snprintf(img.src, sizeof img.src, "%s", im->src);
+    img.w = im->w;
+    img.h = im->h;
+
+    /* NewBitmap8 once gave 91x107 for 92x108 on the device, so a wrong
+     * size or NULL falls back to an ibitmap built by hand (inkview.h:
+     * width, height, depth, scanline as unsigned short, then data[]). */
+    static int logged_path = -1;      /* 0 NewBitmap8, 1 by hand, 2 runs */
+    int path = 0;
+    ibitmap *bm = NewBitmap8(im->w, im->h);
+    if (bm && (bm->width != im->w || bm->height != im->h || bm->depth != 8 ||
+               bm->scanline < im->w)) {
+        if (logged_path != 1)
+            LOGW("img: NewBitmap8(%d,%d) gave %dx%d depth %d scanline %d, building by hand",
+                 im->w, im->h, bm->width, bm->height, bm->depth, bm->scanline);
+        free(bm);
+        bm = NULL;
+    }
+    if (!bm) {
+        path = 1;
+        bm = malloc(sizeof(ibitmap) + (size_t)im->w * (size_t)im->h);
+        if (bm) {
+            bm->width = (unsigned short)im->w;
+            bm->height = (unsigned short)im->h;
+            bm->depth = 8;
+            bm->scanline = (unsigned short)im->w;
+        } else {
+            path = 2;
+        }
+    }
+    if (path != logged_path) {
+        static const char *const names[] = { "NewBitmap8", "ibitmap by hand",
+                                             "line runs (out of memory)" };
+        if (path == 2)
+            LOGW("img: %dx%d drawn with %s", im->w, im->h, names[path]);
+        else
+            LOGI("img: %dx%d drawn with %s", im->w, im->h, names[path]);
+        logged_path = path;
+    }
+    if (bm) {
+        for (int y = 0; y < im->h; y++)
+            memcpy(bm->data + (size_t)y * bm->scanline, im->px + (size_t)y * im->w,
+                   (size_t)im->w);
+        img.bm = bm;
+    } else {
+        img.px = im->px;     /* keep the pixels, free the rest */
+        im->px = NULL;
+    }
+    img_free(im);
+    img.gen++;
+}
+
+void widgets_set_image_error(const char *err)
+{
+    snprintf(img.err, sizeof img.err, "%s", err ? err : "");
+    /* the error only shows on the img_main map drawn as text: no redraw
+     * for it while that map shows the cached image */
+    if ((!img.bm && !img.px) || img.body_shown)
+        img.gen++;
+}
+
+unsigned widgets_image_gen(void)
+{
+    return img.gen;
 }
 
 void widgets_close(void)
 {
-    ifont **all[] = { &f_title, &f_r24, &f_r20,
+    ifont **all[] = { &f_title, &f_r24, &f_r20, &f_big,
                       &f_val[0], &f_val[1], &f_val[2], &f_val[3] };
     for (unsigned i = 0; i < sizeof all / sizeof all[0]; i++) {
         if (*all[i])
             CloseFont(*all[i]);
         *all[i] = NULL;
     }
+    image_drop();
+    img.err[0] = '\0';
 }
 
 /* ---- helpers --------------------------------------------------------- */
@@ -91,9 +201,11 @@ static void text_center(ifont *f, int color, int x, int y, int w, int h, const c
 }
 
 /* Big value plus unit centred in ax..ax+aw-1, vtop..vtop+vh-1 (tile body,
- * donut centre). The unit shares the value's baseline, kept above ylimit. */
-static void value_block(const char *value, const char *unit, int ax, int aw,
-                        int vtop, int vh, int fg, int ylimit)
+ * donut centre, weather temperature). The value uses the first of the nf
+ * fonts that fits (else the last one); the unit shares the value's
+ * baseline, kept above ylimit. */
+static void value_block_f(ifont *const *fonts, int nf, const char *value, const char *unit,
+                          int ax, int aw, int vtop, int vh, int fg, int ylimit)
 {
     if (vh <= 0 || aw <= 0)
         return;
@@ -111,10 +223,10 @@ static void value_block(const char *value, const char *unit, int ax, int aw,
 
     ifont *vf = NULL;
     int vw = 0;
-    for (int i = 0; i < N_VAL_FONTS; i++) {
-        if (!f_val[i])
+    for (int i = 0; i < nf; i++) {
+        if (!fonts[i])
             continue;
-        vf = f_val[i];               /* ends on the smallest one if none fits */
+        vf = fonts[i];               /* ends on the smallest one if none fits */
         SetFont(vf, fg);
         vw = StringWidth(value);
         if (vw <= avail && font_h(vf) <= vh)
@@ -146,50 +258,81 @@ static void value_block(const char *value, const char *unit, int ax, int aw,
     }
 }
 
+static void value_block(const char *value, const char *unit, int ax, int aw,
+                        int vtop, int vh, int fg, int ylimit)
+{
+    value_block_f(f_val, N_VAL_FONTS, value, unit, ax, aw, vtop, vh, fg, ylimit);
+}
+
 /* ---- frame ----------------------------------------------------------- */
+
+typedef struct {
+    int bg, fg, border, bw;
+    const char *badge;
+} status_style;
+
+static status_style style_of(tile_status st)
+{
+    status_style s = { WHITE, BLACK, BLACK, 1, "?" };
+    switch (st) {
+    case ST_OK:    s.badge = "OK"; break;
+    case ST_WARN:  s.badge = "WARN";  s.bg = C_WARN; s.bw = 3; break;
+    case ST_ERROR: s.badge = "ERROR"; s.bg = BLACK; s.fg = WHITE; break;
+    case ST_UNKNOWN:
+    default:       s.badge = "?"; s.fg = DGRAY; s.border = DGRAY; break;
+    }
+    return s;
+}
+
+/* Status badge in the top-right corner of r: an outlined box, filled black
+ * for WARN. fill: fill the box with the status background first (over an
+ * image). Returns its width (0 when there is no font). */
+static int badge_draw(const widget_t *w, rect r, int fill)
+{
+    status_style st = style_of(w->status);
+    int inner_w = r.w - 2 * PAD;
+    int title_h = font_h(f_title) + 4;
+    if (!use_font(f_title, st.fg))
+        return 0;
+    int badge_w = StringWidth(st.badge) + 12;
+    if (badge_w > inner_w / 2)
+        badge_w = inner_w / 2;
+    if (badge_w <= 0)
+        return 0;
+    int bx = r.x + r.w - PAD - badge_w, by = r.y + PAD;
+    int tc = st.fg;
+    if (w->status == ST_WARN) {
+        FillArea(bx, by, badge_w, title_h, BLACK);
+        tc = WHITE;
+    } else {
+        if (fill)
+            FillArea(bx, by, badge_w, title_h, st.bg);
+        DrawRect(bx, by, badge_w, title_h, st.fg);
+    }
+    SetFont(f_title, tc);
+    DrawTextRect(bx, by, badge_w, title_h, st.badge, ALIGN_CENTER | VALIGN_MIDDLE | DOTS);
+    return badge_w;
+}
 
 /* Shadow, status styling, border, badge, title (and the headline of line/bar
  * charts), description. Returns the y where the body starts. */
 static int widget_frame(const widget_t *w, rect r, int *fg_out)
 {
-    int bg = WHITE, fg = BLACK, border = BLACK, bw = 1;
-    const char *badge = "?";
-    switch (w->status) {
-    case ST_OK:    badge = "OK"; break;
-    case ST_WARN:  badge = "WARN";  bg = C_WARN; bw = 3; break;
-    case ST_ERROR: badge = "ERROR"; bg = BLACK; fg = WHITE; break;
-    case ST_UNKNOWN:
-    default:       badge = "?"; fg = DGRAY; border = DGRAY; break;
-    }
+    status_style st = style_of(w->status);
+    int fg = st.fg;
     *fg_out = fg;
 
     FillArea(r.x + WIDGET_SHADOW, r.y + r.h, r.w, WIDGET_SHADOW, C_SHADOW);
     FillArea(r.x + r.w, r.y + WIDGET_SHADOW, WIDGET_SHADOW, r.h, C_SHADOW);
 
-    FillArea(r.x, r.y, r.w, r.h, bg);
-    for (int i = 0; i < bw; i++)
-        DrawRect(r.x + i, r.y + i, r.w - 2 * i, r.h - 2 * i, border);
+    FillArea(r.x, r.y, r.w, r.h, st.bg);
+    for (int i = 0; i < st.bw; i++)
+        DrawRect(r.x + i, r.y + i, r.w - 2 * i, r.h - 2 * i, st.border);
 
     int inner_w = r.w - 2 * PAD;
     int title_h = font_h(f_title) + 4;
 
-    /* badge, top-right: outlined box, warn badge filled black */
-    int badge_w = 0;
-    if (use_font(f_title, fg)) {
-        badge_w = StringWidth(badge) + 12;
-        if (badge_w > inner_w / 2)
-            badge_w = inner_w / 2;
-        int bx = r.x + r.w - PAD - badge_w, by = r.y + PAD;
-        int tc = fg;
-        if (w->status == ST_WARN) {
-            FillArea(bx, by, badge_w, title_h, BLACK);
-            tc = WHITE;
-        } else {
-            DrawRect(bx, by, badge_w, title_h, fg);
-        }
-        SetFont(f_title, tc);
-        DrawTextRect(bx, by, badge_w, title_h, badge, ALIGN_CENTER | VALIGN_MIDDLE | DOTS);
-    }
+    int badge_w = badge_draw(w, r, 0);
 
     int title_w = inner_w - badge_w - 8;
 
@@ -522,6 +665,229 @@ static void donut_body(const widget_t *w, rect r, int top, int fg)
     }
 }
 
+/* ---- weather --------------------------------------------------------- */
+
+/* Filled disc: pixels with dx*dx + dy*dy <= r*r, one DrawLine per row. */
+static void disc(int cx, int cy, int r, int color)
+{
+    if (r < 0)
+        return;
+    int r2 = r * r, dx = r;
+    for (int dy = 0; dy <= r; dy++) {
+        while (dx > 0 && dx * dx + dy * dy > r2)
+            dx--;
+        DrawLine(cx - dx, cy - dy, cx + dx, cy - dy, color);
+        if (dy)
+            DrawLine(cx - dx, cy + dy, cx + dx, cy + dy, color);
+    }
+}
+
+static void weather_icon(const widget_t *w, rect b)
+{
+    icon_shape sh[ICON_MAX_SHAPES];
+    int n = icon_shapes(w->icon, w->night, b.x, b.y, b.w, sh, ICON_MAX_SHAPES);
+    if (n <= 0)
+        return;
+    if (w->status == ST_ERROR)          /* icons assume a white background */
+        FillArea(b.x, b.y, b.w, b.h, WHITE);
+    for (int i = 0; i < n; i++) {
+        const icon_shape *k = &sh[i];
+        int phase = 0;
+        switch (k->k) {
+        case SH_DISC: disc(k->x0, k->y0, k->r, k->color); break;
+        case SH_LINE: seg(k->x0, k->y0, k->x1, k->y1, k->color,
+                          k->thick < 1 ? 1 : k->thick, 0, &phase); break;
+        case SH_RECT: FillArea(k->x0, k->y0, k->x1 - k->x0 + 1, k->y1 - k->y0 + 1,
+                               k->color); break;
+        }
+    }
+}
+
+static void weather_facts(const widget_t *w, rect b, int rows, int cols, int row_h, int fg)
+{
+    if (rows <= 0 || cols <= 0)
+        return;
+    int gap = cols > 1 ? 24 : 0;
+    int cw = (b.w - gap * (cols - 1)) / cols;
+    int n = w->n_facts < rows * cols ? w->n_facts : rows * cols;
+    for (int i = 0; i < n && cw > 0; i++) {
+        const fact_t *f = &w->facts[i];
+        int c = i / rows, rw = i % rows;
+        int x = b.x + c * (cw + gap), y = b.y + rw * row_h;
+        int vw = 0;
+        if (f->value[0] && use_font(f_title, fg)) {
+            vw = StringWidth(f->value);
+            if (vw > cw / 2)
+                vw = cw / 2;
+            DrawTextRect(x + cw - vw, y, vw, row_h, f->value,
+                         ALIGN_RIGHT | VALIGN_MIDDLE | DOTS);
+        }
+        int lw = cw - vw - (vw ? 8 : 0);
+        if (lw > 0 && use_font(f_r24, muted_color(w)))
+            DrawTextRect(x, y, lw, row_h, f->label, ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+    }
+}
+
+static void weather_chart(const widget_t *w, rect c, rect lab)
+{
+    /* always white, whatever the status */
+    FillArea(c.x, c.y, c.w, c.h + lab.h, WHITE);
+
+    int n = w->n_series > 0 ? w->series[0].n : 0;
+    if (n > PBM_MAX_BARS)
+        n = PBM_MAX_BARS;
+    if (c.w <= 2 * PLOT_IN + 2 || c.h <= 2 * PLOT_IN + 2) {
+        DrawRect(c.x, c.y, c.w, c.h, C_FRAME);
+        return;
+    }
+
+    /* one slot per point; points sit in the slot centres, so the marks and
+     * labels of the first and last point stay inside */
+    int slot = n > 0 ? (c.w - 2 * PLOT_IN) / n : 0;
+    int hx = slot / 2 > PLOT_IN ? slot / 2 : PLOT_IN;
+    int px = c.x + hx, pw = c.w - 2 * hx;
+    int fh = font_h(f_r20);
+    int ins = fh + 4;
+    if (c.h - 2 * ins < PLOT_MIN)
+        ins = PLOT_IN;
+    int py = c.y + ins, ph = c.h - 2 * ins;
+    if (pw < 1)
+        pw = 1;
+    if (ph < 1)
+        ph = 1;
+
+    int now_x = chart_now_x(w->now, n, px, pw);
+    if (now_x > c.x + 1)
+        FillArea(c.x + 1, c.y + 1, now_x - c.x - 1, c.h - 2, GRAY(14));
+    DrawRect(c.x, c.y, c.w, c.h, C_FRAME);
+    if (n == 0) {
+        text_center(f_r20, C_MUTED, c.x, c.y, c.w, c.h, "no data");
+        return;
+    }
+    if (now_x >= 0)
+        FillArea(now_x - 1, c.y + 1, 2, c.h - 2, BLACK);
+
+    float lo, hi;
+    chart_range(w, &lo, &hi);
+    const series_t *se = &w->series[0];
+    int xs[PBM_MAX_BARS], ys[PBM_MAX_BARS];
+    for (int i = 0; i < n; i++) {
+        xs[i] = chart_x(i, n, px, pw);
+        ys[i] = chart_y(se->v[i], lo, hi, py, ph);
+    }
+
+    int phase = 0;
+    for (int i = 1; i < n; i++) {
+        int dashed = w->now >= 0 && i > w->now;     /* forecast after now */
+        seg(xs[i - 1], ys[i - 1], xs[i], ys[i], BLACK, 3, dashed, &phase);
+    }
+    for (int i = 0; i < n; i++)
+        disc(xs[i], ys[i], i == w->now ? 5 : 3, BLACK);
+
+    int sw = slot > 8 ? slot : 8;
+    if (ins > PLOT_IN && use_font(f_r20, BLACK))
+        for (int i = 0; i < n && i < w->n_marks; i++) {
+            if (!w->marks[i][0])
+                continue;
+            int ty = ys[i] - 7 - fh;                 /* above the point */
+            if (ty < c.y + 1)
+                ty = ys[i] + 7;                      /* no room: below */
+            if (ty + fh > c.y + c.h - 1)
+                ty = c.y + c.h - 1 - fh;
+            DrawTextRect(xs[i] - sw / 2, ty, sw, fh, w->marks[i],
+                         ALIGN_CENTER | VALIGN_MIDDLE | DOTS);
+        }
+
+    if (lab.h > 0 && use_font(f_r20, BLACK))
+        for (int i = 0; i < n && i < w->n_labels; i++)
+            if (w->labels[i][0])
+                DrawTextRect(xs[i] - sw / 2, lab.y, sw, lab.h, w->labels[i],
+                             ALIGN_CENTER | VALIGN_MIDDLE | DOTS);
+}
+
+static void weather_body(const widget_t *w, rect r, int top, int fg)
+{
+    int bot = detail_row(w, r, fg);
+    int fh_t = font_h(f_title), fh_r = font_h(f_r24);
+    int row_h = (fh_t > fh_r ? fh_t : fh_r) + 6;
+    wx_layout L;
+    chart_weather_layout(r.x + PAD, top, r.w - 2 * PAD, bot - top, w->n_facts, row_h, &L);
+
+    if (L.icon.w > 0)
+        weather_icon(w, L.icon);
+
+    if (L.temp.w > 0) {
+        ifont *fonts[N_VAL_FONTS + 1] = { f_big };
+        for (int i = 0; i < N_VAL_FONTS; i++)
+            fonts[i + 1] = f_val[i];
+        value_block_f(fonts, N_VAL_FONTS + 1, w->value[0] ? w->value : "--", w->unit,
+                      L.temp.x, L.temp.w, L.temp.y, L.temp.h, fg, L.temp.y + L.temp.h);
+    }
+    if (L.cond.w > 0 && w->condition[0])
+        text_center(f_val[3], fg, L.cond.x, L.cond.y, L.cond.w, L.cond.h, w->condition);
+
+    if (L.facts.w > 0)
+        weather_facts(w, L.facts, L.fact_rows, L.fact_cols, row_h, fg);
+
+    if (L.chart.w > 0)
+        weather_chart(w, L.chart, L.labels);
+}
+
+/* ---- map ------------------------------------------------------------- */
+
+/* Rows of the cached image as runs of equal gray, cut to r. */
+static void image_runs(rect r)
+{
+    int w = img.w < r.w ? img.w : r.w, h = img.h < r.h ? img.h : r.h;
+    for (int y = 0; y < h; y++) {
+        const unsigned char *row = img.bm ? img.bm->data + (size_t)y * img.bm->scanline
+                                          : img.px + (size_t)y * img.w;
+        int x0 = 0;
+        for (int x = 1; x <= w; x++)
+            if (x == w || row[x] != row[x0]) {
+                if (row[x0] != 0xFF)            /* the area is already white */
+                    DrawLine(r.x + x0, r.y + y, r.x + x - 1, r.y + y, row[x0] * 0x010101);
+                x0 = x;
+            }
+    }
+}
+
+/* The map widget that owns the image (img_main, see state_find_image) and
+ * whose size matches the cached image: the image at the top-left of r,
+ * white around it, no frame or shadow; the badge when the status is not
+ * ok. Returns 0 (nothing drawn) when there is no such image. */
+static int map_draw(const widget_t *w, rect r)
+{
+    if (!w->img_main || !w->src[0] || (!img.bm && !img.px) || img.w != w->img_w || img.h != w->img_h)
+        return 0;
+    FillArea(r.x, r.y, r.w, r.h, WHITE);
+    if (img.bm && img.w <= r.w && img.h <= r.h)
+        DrawBitmap(r.x, r.y, img.bm);
+    else
+        image_runs(r);
+    if (w->status != ST_OK)
+        badge_draw(w, r, 1);
+    img.body_shown = 0;
+    return 1;
+}
+
+static void map_body(const widget_t *w, rect r, int top)
+{
+    const char *msg;
+    if (!w->src[0])
+        msg = "no image yet";
+    else if (!img_dims_ok(w->img_w, w->img_h))
+        msg = w->img_w > 0 && w->img_h > 0 ? "image too large" : "no image size";
+    else if (!w->img_main)
+        msg = "one map only";   /* only the first valid map gets the image */
+    else {
+        msg = img.err[0] ? img.err : "loading map";
+        img.body_shown = 1;
+    }
+    text_center(f_r20, muted_color(w), r.x + PAD, top, r.w - 2 * PAD,
+                r.y + r.h - PAD - top, msg);
+}
+
 /* ---- placeholder ----------------------------------------------------- */
 
 static void placeholder_body(const widget_t *w, rect r, int top)
@@ -538,6 +904,8 @@ void widget_draw(const widget_t *w, rect r)
 {
     if (!w || r.w <= 0 || r.h <= 0)
         return;
+    if (w->kind == W_MAP && map_draw(w, r))
+        return;
     int fg;
     int top = widget_frame(w, r, &fg);
     switch (w->kind) {
@@ -545,6 +913,8 @@ void widget_draw(const widget_t *w, rect r)
     case W_LINE:  line_body(w, r, top, fg); break;
     case W_BAR:   bar_body(w, r, top, fg); break;
     case W_DONUT: donut_body(w, r, top, fg); break;
+    case W_WEATHER: weather_body(w, r, top, fg); break;
+    case W_MAP:   map_body(w, r, top); break;
     case W_OTHER:
     default:      placeholder_body(w, r, top); break;
     }

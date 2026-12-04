@@ -32,6 +32,7 @@ static widget_t prev_w[LAYOUT_MAX_SHOWN];     /* memcpy'd, so widget_equal can m
 static rect prev_rects[LAYOUT_MAX_SHOWN];
 static char prev_page_id[65];
 static char prev_hdr[800], prev_ftr[64];
+static unsigned prev_img_gen;                 /* widgets_image_gen() of the last push */
 
 static ifont *open_font(const char *name, const char *fallback, int size)
 {
@@ -250,9 +251,11 @@ void ui_render(const dash_state *st, const ui_status *s, int force_full)
         if ((X) + (W) > bx1) bx1 = (X) + (W); \
         if ((Y) + (H) > by1) by1 = (Y) + (H); \
     } while (0)
+    unsigned img_gen = widgets_image_gen();
     if (!layout_changed)
         for (int i = 0; i < shown; i++)
-            if (!widget_equal(&prev_w[i], &pg->widgets[i])) {
+            if (!widget_equal(&prev_w[i], &pg->widgets[i]) ||
+                (pg->widgets[i].kind == W_MAP && img_gen != prev_img_gen)) {
                 BBOX_ADD(rects[i].x, rects[i].y, rects[i].w + WIDGET_SHADOW,
                          rects[i].h + WIDGET_SHADOW);
                 nchanged++;
@@ -311,4 +314,5 @@ void ui_render(const dash_state *st, const ui_status *s, int force_full)
         memcpy(prev_rects, rects, shown * sizeof(rect));
     snprintf(prev_hdr, sizeof prev_hdr, "%s", hkey);
     snprintf(prev_ftr, sizeof prev_ftr, "%s", fkey);
+    prev_img_gen = img_gen;
 }

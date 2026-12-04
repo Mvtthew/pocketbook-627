@@ -3,13 +3,18 @@
 #   tests/integration.sh            uses build-host/pbm_hostcli
 #   HOSTCLI=path tests/integration.sh   e.g. an ASan or TSan build
 # Needs: node + `npm install` done in server/, curl, python3.
+# The server always runs with WEATHER_SOURCE=fixture (no outside requests).
 # Checks:
-#   a) sse 8 s                      -> >= 5 STATE lines
+#   a) sse 8 s                      -> >= 5 STATE lines, 4 pages
 #   b) poll interval 5, 12 s        -> >= 2 STATE; with DEMO_INTERVAL_SEC=0 a 304 in debug log
 #   c) server killed 8 s, restarted -> CONN RETRY, then LIVE, then a new STATE
 #   d) PING_SEC=60, --timeout 10    -> timeout reconnect within ~12 s
 #   e) poll against a server that never answers -> net_stop still < 2 s
 #   f) sse: garbage + partial frames after a good one -> Last-Event-ID is the good id
+#   g) sse 10 s                     -> exactly one IMAGE w=734 h=864 bytes=634176 gray17=1
+#   h) poll interval 2, 12 s        -> exactly one IMAGE (an unchanged src is not fetched again)
+#   i) fake server: a good image (fetched once), a wrong-length one (IMGERR), and one
+#      that hangs mid-body (net_stop still < 2 s)
 # Every run must stop in < 2000 ms and print no sanitizer report.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -30,7 +35,7 @@ ok()   { echo "   ok: $*"; }
 bad()  { echo "   FAIL: $*"; FAILS=$((FAILS + 1)); }
 
 start_server() { # env assignments as args
-  (cd "$SERVER_DIR" && exec env PORT="$PORT" "$@" ./node_modules/.bin/tsx src/index.ts) \
+  (cd "$SERVER_DIR" && exec env PORT="$PORT" WEATHER_SOURCE=fixture "$@" ./node_modules/.bin/tsx src/index.ts) \
     >>"$WORK/server.log" 2>&1 &
   SRV_PID=$!
   for _ in $(seq 1 100); do
@@ -87,7 +92,7 @@ start_server DEMO_INTERVAL_SEC=1
 run_cli a --url "$URL" --mode sse --seconds 8
 n=$(count a ' STATE ')
 [ "$n" -ge 5 ] && ok "a: $n STATE lines" || { bad "a: $n STATE lines (< 5)"; show a; }
-grep -q ' STATE .* pages=2 ' "$WORK/a.out" && ok "a: 2 pages" || { bad "a: no 'pages=2' STATE line"; show a; }
+grep -q ' STATE .* pages=4 ' "$WORK/a.out" && ok "a: 4 pages" || { bad "a: no 'pages=4' STATE line"; show a; }
 
 # ---- b) poll ---------------------------------------------------------------
 say "b) poll interval 5 for 12 s"
@@ -197,6 +202,98 @@ else
 fi
 n=$(count f ' STATE v=12 ')
 [ "$n" -eq 1 ] && ok "f: state of the 2nd stream applied" || { bad "f: no STATE v=12"; show f; }
+
+# ---- g) map image over SSE ---------------------------------------------------
+say "g) sse 10 s -> one map image"
+start_server DEMO_INTERVAL_SEC=1
+run_cli g --url "$URL" --mode sse --seconds 10
+n=$(count g ' IMAGE ')
+m=$(grep -cE ' IMAGE src=/api/map\.gray\?v=[0-9a-f]+ w=734 h=864 bytes=634176 gray17=1$' "$WORK/g.out" || true)
+[ "$n" -eq 1 ] && [ "$m" -eq 1 ] && ok "g: one 734x864 image, 16 grays" \
+  || { bad "g: $n IMAGE lines, $m as expected (want 1)"; show g; tail -20 "$WORK/g.err"; }
+grep -q ' IMGERR .' "$WORK/g.out" && { bad "g: image error"; show g; }
+
+# ---- h) poll: an unchanged src is not downloaded again ----------------------
+say "h) poll interval 2 for 12 s -> one map image"
+run_cli h --url "$URL" --mode poll --interval 2 --seconds 12
+n=$(count h ' IMAGE ')
+s=$(count h ' STATE ')
+[ "$n" -eq 1 ] && ok "h: one IMAGE over $s STATE lines" || { bad "h: $n IMAGE lines, want 1"; show h; }
+stop_server
+
+# ---- i) image errors and stop during an image download (fake server) -------
+# /api/state names one map (src given), with a new version every request;
+# /img/good is 12 bytes of 0x11 (4x3), /img/bad 11 bytes, /img/hang sends
+# headers and 2 bytes, then nothing.
+FI_PORT=$((PORT + 3))
+fake_img_server() { # src record-file
+  python3 -I -c '
+import sys, time, http.server, socketserver
+port, src, rec = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+ver = [0]
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def send(self, code, body, extra=()):
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in extra: self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self):
+        with open(rec, "a") as f: f.write(self.path + "\n")
+        if self.path == "/api/state":
+            ver[0] += 1
+            doc = ("{\"version\":%d,\"pages\":[{\"id\":\"m\",\"widgets\":[{\"id\":\"m\","
+                   "\"type\":\"map\",\"src\":\"%s\",\"width\":4,\"height\":3}]}]}" % (ver[0], src))
+            self.send(200, doc.encode())
+        elif self.path == "/img/good":
+            self.send(200, b"\x11" * 12, [("X-Image-Width", "4"), ("X-Image-Height", "3")])
+        elif self.path == "/img/bad":
+            self.send(200, b"\x11" * 11)
+        elif self.path == "/img/hang":
+            self.send_response(200)
+            self.send_header("Content-Length", "12")
+            self.end_headers()
+            self.wfile.write(b"\x11\x11"); self.wfile.flush()
+            time.sleep(60)
+        else:
+            self.send(404, b"{}")
+class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+S(("127.0.0.1", port), H).serve_forever()
+' "$FI_PORT" "$1" "$2" &
+  FK_PID=$!
+  sleep 0.5
+}
+stop_fake() { kill "$FK_PID" 2>/dev/null; wait "$FK_PID" 2>/dev/null; FK_PID=""; }
+
+say "i) fake server: good image, polled every 1 s for 5 s"
+fake_img_server /img/good "$WORK/i1.rec"
+run_cli i1 --url "http://127.0.0.1:$FI_PORT" --mode poll --interval 1 --seconds 5
+stop_fake
+n=$(count i1 ' IMAGE src=/img/good w=4 h=3 bytes=12 gray17=1$')
+g=$(grep -c '^/img/good$' "$WORK/i1.rec" || true)
+s=$(count i1 ' STATE ')
+[ "$n" -eq 1 ] && [ "$g" -eq 1 ] && [ "$s" -ge 3 ] && ok "i: one IMAGE, one download, $s STATE lines" \
+  || { bad "i: $n IMAGE, $g downloads, $s STATE (want 1, 1, >= 3)"; show i1; }
+
+say "i) fake server: image 1 byte short"
+fake_img_server /img/bad "$WORK/i2.rec"
+run_cli i2 --url "http://127.0.0.1:$FI_PORT" --mode poll --interval 1 --seconds 4
+stop_fake
+grep -q ' IMGERR image is 11 bytes, expected 12$' "$WORK/i2.out" && ok "i: IMGERR for a short image" \
+  || { bad "i: no IMGERR line"; show i2; }
+[ "$(count i2 ' IMAGE ')" -eq 0 ] || { bad "i: short image was accepted"; show i2; }
+grep -q 'img: /img/bad error: image is 11 bytes, expected 12, retry in' "$WORK/i2.err" \
+  && ok "i: error logged" || { bad "i: no 'img: ... error' log line"; tail -5 "$WORK/i2.err"; }
+
+say "i) fake server: image download hangs, stop"
+fake_img_server /img/hang "$WORK/i3.rec"
+run_cli i3 --url "http://127.0.0.1:$FI_PORT" --mode poll --interval 1 --seconds 3
+stop_fake
+grep -q '^/img/hang$' "$WORK/i3.rec" && ok "i: the hanging download was running at stop" \
+  || bad "i: no image request"
 
 echo
 if [ "$FAILS" -eq 0 ]; then

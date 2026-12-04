@@ -2,13 +2,15 @@
 
 This is the contract between the dashboard server (`server/`) and the
 PocketBook PB627 e-ink app (`device/`). The server publishes pages of
-widgets (tiles and charts); the device renders them. The device either **polls** `GET /api/state`
+widgets (tiles, charts, weather and map images); the device renders them. The device either **polls** `GET /api/state`
 at a configurable interval or keeps **one SSE connection** open to
 `GET /api/events`.
 
 All bodies are UTF-8 JSON that contains **only ASCII characters**: any
 non-ASCII text is sent as a JSON `\uXXXX` escape. Times are ISO 8601 in UTC
 with milliseconds, e.g. `2026-12-04T05:12:51.437Z`.
+
+The one exception is the image of a `map` widget (`GET /api/map.gray`), which is raw binary.
 
 ## Data model (protocol v2)
 
@@ -65,7 +67,7 @@ The server sends only `pages`; it no longer sends the v1 `tiles` array (see
 
 | Field | Type | Notes |
 |---|---|---|
-| `type` | string | `tile`, `line`, `bar` or `donut`. Missing = `tile`. See *Widget types*. |
+| `type` | string | `tile`, `line`, `bar`, `donut`, `weather` or `map`. Missing = `tile`. See *Widget types*. |
 | `id` | string | Same pattern as page ids, unique across **all** pages. A widget without an id is skipped. |
 | `title` | string | Label to show. |
 | `w`, `h` | integer, optional | Size in grid cells. Missing, below 1 or not a number = 1. Fractions are truncated. Cut to the page grid. |
@@ -74,9 +76,7 @@ The server sends only `pages`; it no longer sends the v1 `tiles` array (see
 | `detail` | string, optional | Short bottom line. **Omitted** when empty. |
 | `updatedAt` | string | Last time this widget's content changed. |
 
-The server writes widget keys in this order, leaving out absent ones: `type`,
-`id`, `title`, `w`, `h`, `value`, `unit`, `description`, `series`, `labels`,
-`segments`, `min`, `max`, `legend`, `status`, `detail`, `updatedAt`. Devices
+The server writes widget keys in this order, leaving out absent ones: `type`, `id`, `title`, `w`, `h`, `value`, `unit`, `description`, `series`, `labels`, `segments`, `min`, `max`, `legend`, `icon`, `night`, `condition`, `facts`, `marks`, `now`, `src`, `width`, `height`, `status`, `detail`, `updatedAt`. Devices
 must not rely on the order.
 
 Devices must ignore fields they do not know, so the server can add fields
@@ -136,6 +136,52 @@ As `line`, but:
 | `value`, `unit` | string, optional | Drawn in the centre. |
 | `legend` | boolean, optional | Default `false`. |
 
+### `weather`
+
+Current weather for one place, with an hourly temperature chart. Meant to
+fill a page (`cols` 1, `rows` 1).
+
+| Field | Type | Notes |
+|---|---|---|
+| `title` | string | The place, e.g. `"Rzeszów, Podkarpackie"` (non-ASCII as `\u` escapes, like all text). |
+| `value` | string | Current temperature, already formatted, e.g. `"-2.4"`. Empty: the device shows `--`. |
+| `unit` | string, optional | e.g. `"°C"`. |
+| `icon` | string, optional | One of `clear`, `partly`, `cloudy`, `fog`, `drizzle`, `rain`, `sleet`, `snow`, `thunder`. The device draws it from lines and fills. Any other value, or missing: no icon. |
+| `night` | boolean, optional | Default `false`. With `clear` and `partly` the device draws a moon instead of the sun. |
+| `condition` | string, optional | Short text under the temperature, e.g. `"Light snow"`. |
+| `facts` | array, optional | Up to 6 objects `{label: string, value: string}`, e.g. `{"label": "Snow depth", "value": "12 cm"}`, shown in order as label/value rows. Values are formatted by the server. A non-object, or an entry with an empty or missing label, is skipped. |
+| `series` | array | The temperature chart. Only the **first** series is used: its first 24 numeric values, oldest first, one per point. Its `label` and `shade` are not used. |
+| `labels` | array of strings, optional | One x-axis label per point (e.g. hours `"10"` ... `"18"`), as for `bar`: the first 24 are kept, a non-string counts as `""`. |
+| `marks` | array of strings, optional | One short text per point, drawn next to it (e.g. `"-3°"`). The first 24 are kept; a non-string counts as `""`, and `""` draws nothing. |
+| `now` | integer, optional | Index of the point that is "now". Points before it are the past, drawn as a solid line over a light gray band. Points after it are the forecast, drawn dashed. A vertical marker goes through the `now` point. Missing, negative or not below the number of points: no marker, and the whole line is solid. |
+| `min`, `max` | number, optional | Y range, as for `line`. Default: the range of the data. |
+
+Layout on the device:
+- the title row and badge, and `description` if given, as on every widget;
+- the icon on the left, and `value` with `unit` in large type on the right, with `condition` under it;
+- the `facts` rows;
+- the chart at the bottom;
+- `detail` (the demo server puts the data time and the source credit there) on the last line.
+
+The demo server's `weather` widget has 9 hourly points, from 4 hours ago to 4 hours ahead, with `now` = 4.
+
+### `map`
+
+A grayscale picture rendered by the server and downloaded separately by the
+device. Meant to fill a page (`cols` 1, `rows` 1).
+
+| Field | Type | Notes |
+|---|---|---|
+| `src` | string | Path of the image on the same server, starting with `/`, e.g. `"/api/map.gray?v=3f9a1c2b7d004e11"`. ASCII, at most 255 bytes. A longer `src`, or one that does not start with `/`, counts as missing. It changes when the pixels change, and only then. Missing or empty: there is no image yet. |
+| `width`, `height` | integer | Image size in pixels. The image body is exactly `width` × `height` bytes (see `GET /api/map.gray`). Each 1-1024, and `width` × `height` at most 786432. |
+
+- **Downloads.** The device downloads `<server_url><src>` when `src` changes, and only then. A changed `version` with the same `src` does not download the image again. While the new image downloads, the device keeps drawing the image it has, if the size is the same.
+- **Drawing.** The device draws the image with its top-left corner at the widget's top-left corner, cut to the widget rectangle. Any part of the rectangle the image does not cover is white. Over a shown image it draws no frame, title or shadow: the image carries its own title, legend, data time and attribution. When `status` is not `ok`, it draws the status badge (as on other widgets) in the top-right corner of the image.
+- **No image.** Before the first image has downloaded, or when there is none, the device draws the normal frame and `title` with a short message in the body: "loading map", or the download error.
+- **Size.** On the PB627 a single widget on a page with `cols` 1, `rows` 1 is 734 × 864 px: 758 − 2×12 wide, and 1024 − 100 (header) − 36 (footer) − 2×12 high. The demo server renders to exactly that size.
+- **One image.** The device downloads only one image: that of the first `map` widget, in page and widget order, that has a valid `src` and size. Other `map` widgets are drawn as in the *No image* case.
+- **Grays.** The server sends only the 16 grays `n` × 17 (n = 0-15); the device draws every byte as it is.
+
 ### Grays, legend and numbers
 
 - `shade`: integer 0–15, gray `shade × 0x111111` (0 = black, 15 = white).
@@ -167,6 +213,10 @@ with "unsupported: <type>". Names kept for later: `number`, `text`, `gauge`,
 | Bars per series, labels | 24 (the first ones) |
 | Donut segments | 6 |
 | State document | 256 KiB (262144 bytes); a larger document is rejected as a whole and the screen keeps the last state |
+| Weather facts | 6 |
+| Weather points, `labels`, `marks` | 24 (the first ones); only the first series |
+| Map images | 1 per state document (the first `map` widget with a valid `src`) |
+| Map image size | `width`, `height` 1-1024, `width` × `height` <= 786432 bytes (768 KiB); a wrong-sized or larger image is not drawn |
 
 Strings are kept up to a number of bytes (UTF-8, after `\u` escapes are
 decoded); longer ones are cut at a UTF-8 character boundary:
@@ -181,12 +231,48 @@ decoded); longer ones are cut at a UTF-8 character boundary:
 | `updatedAt` | 31 |
 | series and segment `label` | 31 |
 | bar `labels` | 15 |
+| weather `icon` | 15 |
+| weather `condition` | 63 |
+| fact `label`, fact `value` | 31 |
+| weather `marks` | 15 |
+| map `src` | 255 (a longer one is ignored, not cut) |
 
 The demo server keeps at most 8 pages and 32 widgets per page and cuts
 series, points, bars and segments to these limits (and `w` to 1–4, `h` to
 1–6, `shade` to 0–15). It logs a warning when the state document is over
 256 KiB. It does not cut strings: `POST` accepts up to 200 characters per
-string (see below), and the device cuts them to the lengths above.
+string (see below), and the device cuts them to the lengths above. For `weather` widgets it keeps one series of the first 24 values, the first 24 `labels` and `marks`, and the first 6 `facts`.
+
+## Weather and map pages (demo server)
+
+Unless the server runs with `WEATHER_SOURCE=off`, it adds two pages after
+the demo pages:
+
+- `weather` (title "Weather", `cols` 1, `rows` 1) with the widget `weather`
+  (type `weather`), refreshed from Open-Meteo every `WEATHER_REFRESH_SEC`
+  (default 600 s) for `WEATHER_LAT`/`WEATHER_LON` (default 50.04 / 22.00),
+  titled `WEATHER_LABEL` (default "Rzeszów, Podkarpackie").
+- `map` (title "Weather map", `cols` 1, `rows` 1) with the widget `map`
+  (type `map`): Podkarpackie with clouds, rain and snow, the voivodeship
+  outline and city names, rebuilt every `MAP_REFRESH_SEC` (default 600 s).
+
+Status of both widgets:
+
+- `unknown`: no data yet.
+- `ok`: the last refresh worked.
+- `warn`: a refresh failed and older data is shown; `detail` says since when.
+- `error`: no good data for 60 minutes.
+
+On the map, each layer keeps its last good data when its source fails, and
+the image shows each layer's own time.
+
+Credits: `detail` of `weather` names Open-Meteo.com (CC BY 4.0). The map image
+credits RainViewer, EUMETSAT, Open-Meteo.com, and GUGiK data via polska-geojson
+(MIT).
+
+`WEATHER_SOURCE=fixture` (used by the tests) serves fixed data and a fixed
+image with no outbound requests. Both widgets are complete before the server
+starts listening, and they do not change afterwards.
 
 ## v1 (`tiles`)
 
@@ -272,6 +358,40 @@ Device rules:
 
 `200` with `{"ok":true}`.
 
+## `GET /api/map.gray`
+
+The current image of the `map` widget. The query (`?v=...`) is ignored by
+the server; it only makes the URL change with the image. The answer is
+always the **current** image, which can be newer than the `src` the device
+saw. The device then gets the newer state shortly after and downloads once
+more.
+
+`200`: the body is exactly `width` × `height` bytes of 8-bit gray. One byte
+per pixel, rows from top to bottom, each row from left to right. There is no
+header and no row padding. 0 = black, 255 = white. The server uses only
+multiples of 17 (16 levels). Headers:
+
+- `Content-Type: application/octet-stream`
+- `Content-Length: <width × height>`
+- `ETag: "<hash>"`: the same 16 lowercase hex digits as `v` in the current `src` (start of the SHA-256 of the pixels)
+- `X-Image-Width: <width>`, `X-Image-Height: <height>`: the same as in the state
+- `Cache-Control: no-cache`
+- never compressed (no `Content-Encoding`)
+
+Other answers:
+
+- `If-None-Match` with the current ETag (weak tags and `*` too): `304`, no body, same `ETag`.
+- `HEAD`: the same headers, no body.
+- `503 {"error":"map not ready"}` with `Retry-After: 30` before the first image is built.
+- `404 {"error":"not found"}` when the server runs without the map (`WEATHER_SOURCE=off`).
+- Other methods: `405` with `Allow: GET, HEAD`.
+
+Device rules:
+
+- Accept only a `200` with exactly `width` × `height` bytes and, when they are sent, `X-Image-Width`/`X-Image-Height` equal to the widget's `width`/`height`. Anything else is an error: keep what is on the screen and show the error only while there is no image.
+- After an error, retry after 5 s, doubling up to 60 s, while `src` stays the same; try at once when `src` changes.
+- The download runs beside the state polling or the SSE stream, on its own connection.
+
 ## `POST /api/tiles/:id` (testing only)
 
 Sets one widget by hand. Body: a JSON object with any of these fields:
@@ -299,12 +419,13 @@ with nothing changed:
 - a field for another widget type, e.g. `series` for a tile. An existing
   widget keeps its type; a new one has `type` (default `tile`);
 - a new widget on a new page when there are already 8 pages;
-- a new widget on a page that already has 32 widgets.
+- a new widget on a page that already has 32 widgets;
+- a widget of type `weather` or `map` (they are written by the server's weather source).
 
 The demo generator overwrites its own widgets on its next tick: on page
 `overview` the tiles `cpu`, `ram`, `disk`, `uptime`, `build`, `clock`; on
 page `trends` the charts `cpu_hist` (line), `disk_use` (donut), `requests`
-(bar) and `ram_hist` (line). Widgets with other ids stay as set.
+(bar) and `ram_hist` (line). Widgets with other ids stay as set. The weather source overwrites `weather` and `map` on every refresh.
 
 ## Errors
 

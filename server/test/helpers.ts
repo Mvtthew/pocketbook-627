@@ -1,6 +1,6 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { createServer } from "../src/server.js";
+import { createServer, type ServerOptions } from "../src/server.js";
 import { Store } from "../src/state.js";
 
 export interface Harness {
@@ -9,13 +9,14 @@ export interface Harness {
   close: () => Promise<void>;
 }
 
-export async function startHarness(pingSec = 15): Promise<Harness> {
+/** Start a server on a free port with two tiles; `opts` adds server options (e.g. `mapImage`). */
+export async function startHarness(pingSec = 15, opts: Omit<ServerOptions, "pingSec"> = {}): Promise<Harness> {
   const store = new Store({ title: "Test", initialVersion: 100 });
   store.update({
     cpu: { title: "CPU", value: "37", unit: "%", status: "ok" },
     build: { title: "Build", value: "passing", status: "ok", detail: "#1" },
   });
-  const server = createServer(store, { pingSec });
+  const server = createServer(store, { ...opts, pingSec });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const { port } = server.address() as AddressInfo;
   return {

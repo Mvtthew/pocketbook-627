@@ -35,11 +35,12 @@ pbm_existing(CORE_SOURCES
   ${SRC}/config.c
   ${SRC}/log.c
   ${SRC}/state.c
+  ${SRC}/image.c
   ${SRC}/sse.c
   ${SRC}/shared.c
   ${SRC}/net.c
   ${TP}/cJSON.c)
-pbm_existing(LAYOUT_SOURCES ${SRC}/layout.c ${SRC}/chart.c)
+pbm_existing(LAYOUT_SOURCES ${SRC}/layout.c ${SRC}/chart.c ${SRC}/icon.c)
 pbm_existing(APP_SOURCES
   ${SRC}/main.c
   ${SRC}/ui.c

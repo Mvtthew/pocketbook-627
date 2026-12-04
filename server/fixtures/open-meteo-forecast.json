@@ -1,0 +1,63 @@
+{
+  "latitude": 50.03909,
+  "longitude": 22.010834,
+  "generationtime_ms": 0.17011165618896484,
+  "utc_offset_seconds": 3600,
+  "timezone": "Europe/Warsaw",
+  "timezone_abbreviation": "GMT+1",
+  "elevation": 207.0,
+  "current_units": {
+    "time": "iso8601",
+    "interval": "seconds",
+    "temperature_2m": "°C",
+    "cloud_cover": "%",
+    "precipitation": "mm",
+    "rain": "mm",
+    "showers": "mm",
+    "snowfall": "cm",
+    "snow_depth": "m",
+    "weather_code": "wmo code",
+    "is_day": ""
+  },
+  "current": {
+    "time": "2026-12-04T10:30",
+    "interval": 900,
+    "temperature_2m": 0.8,
+    "cloud_cover": 100,
+    "precipitation": 0.0,
+    "rain": 0.0,
+    "showers": 0.0,
+    "snowfall": 0.0,
+    "snow_depth": 0.01,
+    "weather_code": 3,
+    "is_day": 1
+  },
+  "hourly_units": {
+    "time": "iso8601",
+    "temperature_2m": "°C"
+  },
+  "hourly": {
+    "time": [
+      "2026-12-04T06:00",
+      "2026-12-04T07:00",
+      "2026-12-04T08:00",
+      "2026-12-04T09:00",
+      "2026-12-04T10:00",
+      "2026-12-04T11:00",
+      "2026-12-04T12:00",
+      "2026-12-04T13:00",
+      "2026-12-04T14:00"
+    ],
+    "temperature_2m": [
+      0.5,
+      0.5,
+      0.5,
+      0.6,
+      0.8,
+      0.8,
+      0.7,
+      0.7,
+      0.6
+    ]
+  }
+}

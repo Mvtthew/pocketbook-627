@@ -7,6 +7,8 @@
  * Prints, on each seq change (checked every 200 ms):
  *   STATE v=<version> pages=<p> widgets=<w>
  *   CONN <state> <err>
+ *   IMAGE src=<src> w=<w> h=<h> bytes=<n> gray17=<1 if every byte % 17 == 0>
+ *   IMGERR <text>     (when the image error text changes; "" = cleared)
  * and at the end: STOPPED ms=<time net_stop took>.
  * -v logs at debug level to stderr (default: info). */
 #include <curl/curl.h>
@@ -86,7 +88,7 @@ int main(int argc, char **argv)
 
     unsigned last_seq = 0;
     conn_state last_conn = (conn_state)-1;
-    char last_err[128] = "";
+    char last_err[128] = "", last_img_err[128] = "";
     double end = seconds > 0 ? mono_now() + seconds : 0;
     while (!g_quit && (end == 0 || mono_now() < end)) {
         usleep(200 * 1000);
@@ -98,6 +100,10 @@ int main(int argc, char **argv)
         last_seq = sh.seq;
         dash_state *st = sh.pending;
         sh.pending = NULL;
+        pbm_image *img = sh.img_pending;
+        sh.img_pending = NULL;
+        char img_err[128];
+        memcpy(img_err, sh.img_err, sizeof img_err);
         conn_state conn = sh.conn;
         char err[128];
         memcpy(err, sh.err, sizeof err);
@@ -112,6 +118,22 @@ int main(int argc, char **argv)
             printf("STATE v=%lld pages=%d widgets=%d\n", st->version, st->n_pages,
                    st->n_widgets_all);
             state_free(st);
+        }
+        if (img) {
+            size_t n = (size_t)img->w * (size_t)img->h;
+            int g17 = 1;
+            for (size_t i = 0; i < n; i++)
+                if (img->px[i] % 17) {
+                    g17 = 0;
+                    break;
+                }
+            printf("IMAGE src=%s w=%d h=%d bytes=%zu gray17=%d\n", img->src, img->w, img->h, n,
+                   g17);
+            img_free(img);
+        }
+        if (strcmp(img_err, last_img_err) != 0) {
+            printf("IMGERR %s\n", img_err);
+            memcpy(last_img_err, img_err, sizeof last_img_err);
         }
     }
 

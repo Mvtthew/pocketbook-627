@@ -3,18 +3,23 @@ import { loadConfig } from "./config.js";
 import { DEMO_PAGES, startDemo } from "./demo.js";
 import { createServer } from "./server.js";
 import { Store } from "./state.js";
+import { startWeather, weatherPages } from "./weathersource.js";
 
 const config = loadConfig();
 const log = (msg: string) => console.log(`${new Date().toISOString()} ${msg}`);
 
-const store = new Store({ title: config.title, pages: DEMO_PAGES });
+const store = new Store({ title: config.title, pages: [...DEMO_PAGES, ...weatherPages(config)] });
 const stopDemo = startDemo(store, config.demoIntervalSec);
-const server = createServer(store, { pingSec: config.pingSec, log });
+const weather = startWeather(store, config, { log });
+const server = createServer(store, { pingSec: config.pingSec, log, mapImage: weather.mapImage });
+
+// Fixture mode: both widgets are complete before the server listens (device tests/integration.sh relies on it).
+if (config.weatherSource === "fixture") await weather.ready;
 
 server.listen(config.port, config.host, () => {
   const addr = server.address();
   const port = typeof addr === "object" && addr ? addr.port : config.port;
-  log(`listening on http://${config.host}:${port} (ping ${config.pingSec}s, demo every ${config.demoIntervalSec}s)`);
+  log(`listening on http://${config.host}:${port} (ping ${config.pingSec}s, demo every ${config.demoIntervalSec}s, weather ${config.weatherSource})`);
   if (config.host === "0.0.0.0" || config.host === "::") {
     for (const ifaces of Object.values(os.networkInterfaces())) {
       for (const i of ifaces ?? []) {
@@ -27,6 +32,7 @@ server.listen(config.port, config.host, () => {
 function shutdown(signal: string): void {
   log(`${signal} received, shutting down`);
   stopDemo();
+  weather.stop();
   server.close(() => process.exit(0));
   server.closeAllConnections(); // SSE connections would otherwise keep the process alive
   setTimeout(() => process.exit(0), 2000).unref();

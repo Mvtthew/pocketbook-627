@@ -230,6 +230,122 @@ static void test_legend(void)
     free(w);
 }
 
+static int inside(rect a, int x, int y, int w, int h)
+{
+    return a.w >= 0 && a.h >= 0 &&
+           (a.w == 0 || a.h == 0 ||
+            (a.x >= x && a.y >= y && a.x + a.w <= x + w && a.y + a.h <= y + h));
+}
+
+static int overlap(rect a, rect b)
+{
+    if (a.w <= 0 || a.h <= 0 || b.w <= 0 || b.h <= 0)
+        return 0;
+    return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
+static int wx_ok(const wx_layout *l, int x, int y, int w, int h)
+{
+    rect r[6] = { l->icon, l->temp, l->cond, l->facts, l->chart, l->labels };
+    for (int i = 0; i < 6; i++) {
+        if (!inside(r[i], x, y, w, h))
+            return 0;
+        if ((r[i].w == 0) != (r[i].h == 0))
+            return 0;
+        for (int j = i + 1; j < 6; j++)
+            if (overlap(r[i], r[j]))
+                return 0;
+    }
+    return l->fact_rows >= 0 && l->fact_cols >= 0;
+}
+
+static void test_weather_layout(void)
+{
+    wx_layout l;
+    /* the weather body of a full page cell */
+    chart_weather_layout(22, 120, 714, 800, 4, 30, &l);
+    CHECK(wx_ok(&l, 22, 120, 714, 800));
+    CHECK_INT(l.icon.x, 22);
+    CHECK_INT(l.icon.y, 120);
+    CHECK_INT(l.icon.w, l.icon.h);
+    CHECK(l.icon.w >= 150 && l.icon.w <= WX_ICON_MAX);
+    CHECK(l.temp.x > l.icon.x + l.icon.w && l.temp.x + l.temp.w == 22 + 714);
+    CHECK_INT(l.cond.y, l.temp.y + l.temp.h);
+    CHECK_INT(l.fact_cols, 2);
+    CHECK_INT(l.fact_rows, 2);
+    CHECK_INT(l.facts.h, 60);
+    CHECK(l.facts.y >= l.icon.y + l.icon.h);
+    CHECK(l.chart.y > l.facts.y + l.facts.h - 1);
+    CHECK(l.chart.h >= 200);
+    CHECK_INT(l.labels.y, l.chart.y + l.chart.h);
+    CHECK_INT(l.labels.h, 30);
+    CHECK_INT(l.labels.y + l.labels.h, 120 + 800);   /* uses the whole height */
+
+    chart_weather_layout(22, 120, 714, 800, 6, 30, &l);
+    CHECK(wx_ok(&l, 22, 120, 714, 800));
+    CHECK_INT(l.fact_cols, 2);
+    CHECK_INT(l.fact_rows, 3);
+    CHECK(l.chart.h >= 200);
+
+    chart_weather_layout(22, 120, 714, 800, 3, 30, &l);
+    CHECK_INT(l.fact_cols, 1);
+    CHECK_INT(l.fact_rows, 3);
+
+    chart_weather_layout(0, 0, 714, 800, 0, 30, &l);
+    CHECK(wx_ok(&l, 0, 0, 714, 800));
+    CHECK_INT(l.fact_rows, 0);
+    CHECK_INT(l.facts.w, 0);
+    CHECK_INT(l.chart.y, l.icon.h + WX_GAP);
+
+    /* a 1x1 cell: the facts go first */
+    chart_weather_layout(10, 50, 361, 280, 4, 30, &l);
+    CHECK(wx_ok(&l, 10, 50, 361, 280));
+    CHECK_INT(l.fact_rows, 0);
+    CHECK_INT(l.facts.h, 0);
+    CHECK(l.chart.h >= WX_MIN_CHART_H);
+    CHECK(l.icon.w > 0);
+
+    /* smaller: the chart goes too, the facts come back when they fit */
+    chart_weather_layout(10, 50, 361, 200, 4, 30, &l);
+    CHECK(wx_ok(&l, 10, 50, 361, 200));
+    CHECK_INT(l.chart.h, 0);
+    CHECK_INT(l.labels.h, 0);
+    CHECK_INT(l.fact_rows, 2);
+    chart_weather_layout(10, 50, 361, 120, 6, 30, &l);
+    CHECK(wx_ok(&l, 10, 50, 361, 120));
+    CHECK_INT(l.chart.h, 0);
+    CHECK_INT(l.fact_rows, 0);
+
+    /* every size: never negative, never outside, never overlapping */
+    int bad = 0;
+    for (int w = 0; w <= 400 && !bad; w += 7)
+        for (int h = -10; h <= 900 && !bad; h += 9)
+            for (int nf = -1; nf <= 7 && !bad; nf++) {
+                chart_weather_layout(5, 5, w, h, nf, nf == 7 ? 0 : 30, &l);
+                bad = !wx_ok(&l, 5, 5, w, h) ||
+                      (l.chart.h != 0 && l.chart.h < WX_MIN_CHART_H);
+                if (bad)
+                    fprintf(stderr, "weather layout %dx%d facts=%d\n", w, h, nf);
+            }
+    CHECK(!bad);
+
+    chart_weather_layout(0, 0, 0, 800, 4, 30, &l);
+    wx_layout zero;
+    memset(&zero, 0, sizeof zero);
+    CHECK(memcmp(&l, &zero, sizeof l) == 0);
+}
+
+static void test_now_x(void)
+{
+    CHECK_INT(chart_now_x(-1, 24, 0, 230), -1);
+    CHECK_INT(chart_now_x(24, 24, 0, 230), -1);
+    CHECK_INT(chart_now_x(0, 0, 0, 230), -1);
+    CHECK_INT(chart_now_x(0, 24, 10, 231), 10);
+    CHECK_INT(chart_now_x(23, 24, 10, 231), 240);
+    CHECK_INT(chart_now_x(5, 24, 10, 231), chart_x(5, 24, 10, 231));
+    CHECK_INT(chart_now_x(0, 1, 10, 100), 60);
+}
+
 int main(void)
 {
     test_shade();
@@ -238,5 +354,7 @@ int main(void)
     test_bars();
     test_donut();
     test_legend();
+    test_weather_layout();
+    test_now_x();
     return TEST_DONE("test_chart");
 }

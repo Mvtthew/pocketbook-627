@@ -1,6 +1,7 @@
 /* test_state.c: state_parse (v2 pages, v1 tiles), widget_equal,
- * state_find_page, page_step, page_follow. */
+ * state_find_page, page_step, page_follow, weather/map, state_find_image. */
 #include "../src/state.h"
+#include "../src/image.h"
 #include "testutil.h"
 
 #include <stdlib.h>
@@ -732,6 +733,240 @@ static void test_page_follow(void)
     state_free(z);
 }
 
+static const char *k_weather =
+    "{\"pages\":[{\"id\":\"wx\",\"cols\":1,\"rows\":1,\"widgets\":[{"
+    "\"id\":\"w\",\"type\":\"weather\",\"title\":\"Rzesz\\u00f3w\",\"value\":\"-2.4\","
+    "\"unit\":\"\\u00b0C\",\"icon\":\"snow\",\"night\":true,\"condition\":\"Light snow\","
+    "\"facts\":[{\"label\":\"Wind\",\"value\":\"12 km/h\"},7,{\"label\":\"\",\"value\":\"x\"},"
+    "{\"value\":\"nolabel\"},{\"label\":\"F2\"},{\"label\":\"F3\",\"value\":\"3\"},"
+    "{\"label\":\"F4\",\"value\":\"4\"},{\"label\":\"F5\",\"value\":\"5\"},"
+    "{\"label\":\"F6\",\"value\":\"6\"},{\"label\":\"F7\",\"value\":\"7\"}],"
+    "\"series\":[{\"label\":\"t\",\"values\":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,"
+    "20,21,22,23,24,25,26]},{\"label\":\"second\",\"values\":[9,9]}],"
+    "\"labels\":[\"10\",\"11\",5,\"13\"],"
+    "\"marks\":[\"-3\\u00b0\",null,\"\",\"a-mark-longer-than-15\"],"
+    "\"now\":4,\"min\":-10,\"max\":30}]}]}";
+
+static void test_weather(void)
+{
+    char err[128];
+    dash_state *s = parse(k_weather, err, sizeof err);
+    CHECK(s != NULL);
+    if (!s)
+        return;
+    const widget_t *w = &s->pages[0].widgets[0];
+    CHECK_INT(w->kind, W_WEATHER);
+    CHECK_STR(w->type, "weather");
+    CHECK_STR(w->title, "Rzesz\xc3\xb3w");
+    CHECK_STR(w->value, "-2.4");
+    CHECK_STR(w->unit, "\xc2\xb0" "C");
+    CHECK_STR(w->icon, "snow");
+    CHECK_INT(w->night, 1);
+    CHECK_STR(w->condition, "Light snow");
+    /* series: only the first, its first 24 values */
+    CHECK_INT(w->n_series, 1);
+    CHECK_INT(w->series[0].n, PBM_MAX_BARS);
+    CHECK(w->series[0].v[0] == 0.0f);
+    CHECK(w->series[0].v[23] == 23.0f);
+    CHECK_INT(w->series[1].n, 0);
+    CHECK_STR(w->series[1].label, "");
+    CHECK(w->has_min && w->min == -10.0f);
+    CHECK(w->has_max && w->max == 30.0f);
+    /* labels: a non-string is "" */
+    CHECK_INT(w->n_labels, 4);
+    CHECK_STR(w->labels[1], "11");
+    CHECK_STR(w->labels[2], "");
+    /* marks: non-string "", cut to 15 bytes */
+    CHECK_INT(w->n_marks, 4);
+    CHECK_STR(w->marks[0], "-3\xc2\xb0");
+    CHECK_STR(w->marks[1], "");
+    CHECK_STR(w->marks[2], "");
+    CHECK_STR(w->marks[3], "a-mark-longer-t");
+    /* facts: non-object, empty and missing labels skipped; first 6 kept */
+    CHECK_INT(w->n_facts, PBM_MAX_FACTS);
+    CHECK_STR(w->facts[0].label, "Wind");
+    CHECK_STR(w->facts[0].value, "12 km/h");
+    CHECK_STR(w->facts[1].label, "F2");
+    CHECK_STR(w->facts[1].value, "");
+    CHECK_STR(w->facts[5].label, "F6");
+    CHECK_STR(w->facts[5].value, "6");
+    CHECK_INT(w->now, 4);
+    /* nothing of a map */
+    CHECK_STR(w->src, "");
+    CHECK_INT(w->img_w, 0);
+    state_free(s);
+
+    /* now: out of range, negative, not a number, missing -> -1 */
+    static const char *nows[] = { "\"now\":3,", "\"now\":-1,", "\"now\":2.0,",
+                                  "\"now\":\"1\",", "\"now\":1e30,", "" };
+    static const int want[] = { -1, -1, 2, -1, -1, -1 };
+    for (size_t i = 0; i < sizeof nows / sizeof nows[0]; i++) {
+        char doc[256];
+        snprintf(doc, sizeof doc,
+                 "{\"pages\":[{\"id\":\"p\",\"widgets\":[{\"id\":\"w\",\"type\":\"weather\","
+                 "%s\"series\":[{\"values\":[1,2,3]}]}]}]}", nows[i]);
+        s = parse(doc, err, sizeof err);
+        CHECK(s != NULL);
+        if (!s)
+            continue;
+        CHECK_INT(s->pages[0].widgets[0].now, want[i]);
+        CHECK_INT(s->pages[0].widgets[0].night, 0);
+        CHECK_STR(s->pages[0].widgets[0].icon, "");
+        state_free(s);
+    }
+
+    /* no series: now -1, nothing stored */
+    s = parse("{\"pages\":[{\"id\":\"p\",\"widgets\":[{\"id\":\"w\",\"type\":\"weather\","
+              "\"now\":0,\"night\":1}]}]}", err, sizeof err);
+    CHECK(s != NULL);
+    if (s) {
+        CHECK_INT(s->pages[0].widgets[0].n_series, 0);
+        CHECK_INT(s->pages[0].widgets[0].now, -1);
+        CHECK_INT(s->pages[0].widgets[0].night, 0);   /* only true counts */
+        state_free(s);
+    }
+}
+
+static void test_map(void)
+{
+    char err[128];
+    char src300[301];
+    memset(src300, 'a', sizeof src300 - 1);
+    src300[0] = '/';
+    src300[300] = '\0';
+    char src255[256];
+    memset(src255, 'b', sizeof src255 - 1);
+    src255[0] = '/';
+    src255[255] = '\0';
+    char *doc = malloc(2048);
+    CHECK(doc != NULL);
+    if (!doc)
+        return;
+    snprintf(doc, 2048,
+             "{\"pages\":[{\"id\":\"m\",\"widgets\":["
+             "{\"id\":\"a\",\"type\":\"map\",\"src\":\"/api/map.gray?v=3f9a\","
+             "\"width\":734,\"height\":864,\"status\":\"warn\"},"
+             "{\"id\":\"b\",\"type\":\"map\",\"src\":\"api/map.gray\",\"width\":5000,\"height\":-3},"
+             "{\"id\":\"c\",\"type\":\"map\",\"src\":\"%s\",\"width\":\"7\"},"
+             "{\"id\":\"d\",\"type\":\"map\",\"src\":\"%s\",\"width\":10,\"height\":10},"
+             "{\"id\":\"e\",\"type\":\"map\",\"src\":5}]}]}", src300, src255);
+    dash_state *s = parse(doc, err, sizeof err);
+    free(doc);
+    CHECK(s != NULL);
+    if (!s)
+        return;
+    const widget_t *w = s->pages[0].widgets;
+    CHECK_INT(w[0].kind, W_MAP);
+    CHECK_STR(w[0].src, "/api/map.gray?v=3f9a");
+    CHECK_INT(w[0].img_w, 734);
+    CHECK_INT(w[0].img_h, 864);
+    CHECK_INT(w[0].status, ST_WARN);
+    CHECK_STR(w[1].src, "");          /* no leading '/' */
+    CHECK_INT(w[1].img_w, PBM_IMG_MAX_SIDE + 1); /* 5000 cut to "too large" */
+    CHECK(!img_dims_ok(w[1].img_w, 10));
+    CHECK_INT(w[1].img_h, 0);         /* negative cut */
+    CHECK_STR(w[2].src, "");          /* 300 bytes: ignored, not cut */
+    CHECK_INT(w[2].img_w, 0);         /* not a number */
+    CHECK_STR(w[3].src, src255);      /* 255 bytes: kept */
+    CHECK_STR(w[4].src, "");
+    CHECK_INT(w[0].n_facts, 0);
+    state_free(s);
+}
+
+static void test_find_image(void)
+{
+    char err[128];
+    CHECK(state_find_image(NULL) == NULL);
+    /* page 1: map without src, map too big, a weather; page 2: two valid maps */
+    dash_state *s = parse(
+        "{\"pages\":["
+        "{\"id\":\"p1\",\"widgets\":["
+        "{\"id\":\"a\",\"type\":\"map\",\"width\":10,\"height\":10},"
+        "{\"id\":\"b\",\"type\":\"map\",\"src\":\"/big\",\"width\":1024,\"height\":1024},"
+        "{\"id\":\"c\",\"type\":\"map\",\"src\":\"/nosize\"},"
+        "{\"id\":\"h\",\"type\":\"map\",\"src\":\"/huge\",\"width\":5000,\"height\":10},"
+        "{\"id\":\"d\",\"type\":\"weather\",\"src\":\"/x\",\"width\":10,\"height\":10}]},"
+        "{\"id\":\"p2\",\"widgets\":["
+        "{\"id\":\"e\",\"type\":\"tile\"},"
+        "{\"id\":\"f\",\"type\":\"map\",\"src\":\"/first\",\"width\":1024,\"height\":768},"
+        "{\"id\":\"g\",\"type\":\"map\",\"src\":\"/second\",\"width\":10,\"height\":10}]}]}",
+        err, sizeof err);
+    CHECK(s != NULL);
+    if (s) {
+        const widget_t *w = state_find_image(s);
+        CHECK(w != NULL);
+        if (w) {
+            CHECK_STR(w->id, "f");
+            CHECK_STR(w->src, "/first");
+        }
+        CHECK(w == &s->pages[1].widgets[1]);
+        /* img_main: set on that widget only */
+        int n_main = 0;
+        for (int i = 0; i < s->n_pages; i++)
+            for (int j = 0; j < s->pages[i].n_widgets; j++)
+                n_main += s->pages[i].widgets[j].img_main;
+        CHECK_INT(n_main, 1);
+        CHECK_INT(s->pages[1].widgets[1].img_main, 1);
+        CHECK_INT(s->pages[1].widgets[2].img_main, 0);
+        state_free(s);
+    }
+    /* two valid maps on two pages: only the first has img_main */
+    s = parse("{\"pages\":["
+              "{\"id\":\"p1\",\"widgets\":[{\"id\":\"a\",\"type\":\"map\","
+              "\"src\":\"/one\",\"width\":10,\"height\":10}]},"
+              "{\"id\":\"p2\",\"widgets\":[{\"id\":\"b\",\"type\":\"map\","
+              "\"src\":\"/two\",\"width\":10,\"height\":10}]}]}",
+              err, sizeof err);
+    CHECK(s != NULL);
+    if (s) {
+        CHECK_INT(s->pages[0].widgets[0].img_main, 1);
+        CHECK_INT(s->pages[1].widgets[0].img_main, 0);
+        CHECK(state_find_image(s) == &s->pages[0].widgets[0]);
+        state_free(s);
+    }
+    s = parse("{\"pages\":[{\"id\":\"p\",\"widgets\":[{\"id\":\"a\",\"type\":\"map\","
+              "\"src\":\"nolead\",\"width\":10,\"height\":10},{\"id\":\"b\"}]}]}",
+              err, sizeof err);
+    CHECK(s != NULL);
+    if (s) {
+        CHECK(state_find_image(s) == NULL);
+        state_free(s);
+    }
+    s = parse("{\"tiles\":[{\"id\":\"a\"}]}", err, sizeof err);
+    CHECK(s != NULL);
+    if (s) {
+        CHECK(state_find_image(s) == NULL);
+        state_free(s);
+    }
+}
+
+static void test_equal_wx_map(void)
+{
+    char err[128];
+    dash_state *a = parse(k_weather, err, sizeof err);
+    dash_state *b = parse(k_weather, err, sizeof err);
+    CHECK(a && b);
+    if (a && b)
+        CHECK(widget_equal(&a->pages[0].widgets[0], &b->pages[0].widgets[0]));
+    state_free(a);
+    state_free(b);
+
+    a = parse("{\"pages\":[{\"id\":\"p\",\"widgets\":[{\"id\":\"m\",\"type\":\"map\","
+              "\"src\":\"/api/map.gray?v=1\",\"width\":10,\"height\":10}]}]}", err, sizeof err);
+    b = parse("{\"pages\":[{\"id\":\"p\",\"widgets\":[{\"id\":\"m\",\"type\":\"map\","
+              "\"src\":\"/api/map.gray?v=2\",\"width\":10,\"height\":10}]}]}", err, sizeof err);
+    dash_state *c = parse("{\"pages\":[{\"id\":\"p\",\"widgets\":[{\"id\":\"m\",\"type\":\"map\","
+              "\"src\":\"/api/map.gray?v=1\",\"width\":10,\"height\":10}]}]}", err, sizeof err);
+    CHECK(a && b && c);
+    if (a && b && c) {
+        CHECK(!widget_equal(&a->pages[0].widgets[0], &b->pages[0].widgets[0]));
+        CHECK(widget_equal(&a->pages[0].widgets[0], &c->pages[0].widgets[0]));
+    }
+    state_free(a);
+    state_free(b);
+    state_free(c);
+}
+
 int main(void)
 {
     test_example();
@@ -751,5 +986,9 @@ int main(void)
     test_equal();
     test_pages_helpers();
     test_page_follow();
+    test_weather();
+    test_map();
+    test_find_image();
+    test_equal_wx_map();
     return TEST_DONE("test_state");
 }

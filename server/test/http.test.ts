@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { createServer } from "../src/server.js";
+import { createHash } from "node:crypto";
+import http from "node:http";
+import { createServer, type MapImage } from "../src/server.js";
 import { Store } from "../src/state.js";
 import { openSse, parseEvents, startHarness, type Harness } from "./helpers.js";
 
@@ -135,7 +137,7 @@ describe("HTTP API", () => {
   test("POST of fields for another widget type is 400 and changes nothing", async () => {
     const v0 = h.store.getVersion();
     const cases: [string, unknown, RegExp][] = [
-      ["cpu", { series: [{ values: [1] }] }, /series applies to line, bar widgets; cpu is a tile/],
+      ["cpu", { series: [{ values: [1] }] }, /series applies to line, bar, weather widgets; cpu is a tile/],
       ["cpu", { type: "line", series: [{ values: [1] }] }, /cpu is a tile/],
       ["newtile", { value: "1", segments: [{ label: "a", value: 1 }] }, /segments applies to donut/],
       ["newline", { type: "line", labels: ["a"] }, /labels applies to bar/],
@@ -273,4 +275,137 @@ test("server logs a warning when the state JSON is over 256 KiB", () => {
   } finally {
     server.close();
   }
+});
+
+function makeImage(width: number, height: number, gray: number): MapImage {
+  const pixels = Buffer.alloc(width * height, gray);
+  const hash = createHash("sha256").update(pixels).digest("hex").slice(0, 16);
+  return { pixels, width, height, hash };
+}
+
+/** Raw node:http request, so we see exactly what the server sends (fetch may decode or add headers). */
+function rawRequest(url: string, method: string, headers: http.OutgoingHttpHeaders = {}): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(url, { method, headers }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (c: Buffer) => chunks.push(c));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+describe("GET /api/map.gray", () => {
+  let h: Harness;
+  let image: MapImage | undefined;
+  before(async () => {
+    h = await startHarness(15, { mapImage: () => image });
+  });
+  after(() => h.close());
+
+  test("503 with Retry-After: 30 before the first image", async () => {
+    image = undefined;
+    const res = await fetch(`${h.base}/api/map.gray`);
+    assert.equal(res.status, 503);
+    assert.equal(res.headers.get("retry-after"), "30");
+    assert.deepEqual(await json(res), { error: "map not ready" });
+  });
+
+  test("200: raw gray bytes with the protocol headers, never compressed", async () => {
+    image = makeImage(10, 7, 0x88);
+    const res = await rawRequest(`${h.base}/api/map.gray`, "GET", { "Accept-Encoding": "gzip, deflate, br" });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers["content-type"], "application/octet-stream");
+    assert.equal(res.headers["content-length"], "70");
+    assert.equal(res.headers.etag, `"${image.hash}"`);
+    assert.match(res.headers.etag!, /^"[0-9a-f]{16}"$/);
+    assert.equal(res.headers["x-image-width"], "10");
+    assert.equal(res.headers["x-image-height"], "7");
+    assert.equal(res.headers["cache-control"], "no-cache");
+    assert.equal(res.headers["content-encoding"], undefined);
+    assert.equal(res.body.length, 70);
+    assert.ok(res.body.equals(image.pixels));
+  });
+
+  test("the query is ignored: ?v=junk still returns the current image", async () => {
+    image = makeImage(4, 3, 0x11);
+    const res = await fetch(`${h.base}/api/map.gray?v=junk`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("etag"), `"${image.hash}"`);
+    assert.equal((await res.arrayBuffer()).byteLength, 12);
+  });
+
+  test("304 on a matching If-None-Match (strong, weak, *); 200 once the image changes", async () => {
+    image = makeImage(4, 3, 0x22);
+    const etag = `"${image.hash}"`;
+    for (const inm of [etag, `W/${etag}`, `"other", ${etag}`, "*"]) {
+      const res = await rawRequest(`${h.base}/api/map.gray`, "GET", { "If-None-Match": inm });
+      assert.equal(res.status, 304, inm);
+      assert.equal(res.headers.etag, etag);
+      assert.equal(res.body.length, 0);
+    }
+    image = makeImage(4, 3, 0x33);
+    const res = await rawRequest(`${h.base}/api/map.gray`, "GET", { "If-None-Match": etag });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.etag, `"${image.hash}"`);
+    assert.equal(res.body.length, 12);
+  });
+
+  test("HEAD: same headers, no body", async () => {
+    image = makeImage(6, 5, 0x44);
+    const res = await rawRequest(`${h.base}/api/map.gray`, "HEAD");
+    assert.equal(res.status, 200);
+    assert.equal(res.headers["content-length"], "30");
+    assert.equal(res.headers["content-type"], "application/octet-stream");
+    assert.equal(res.headers.etag, `"${image.hash}"`);
+    assert.equal(res.headers["x-image-width"], "6");
+    assert.equal(res.headers["x-image-height"], "5");
+    assert.equal(res.body.length, 0);
+  });
+
+  test("other methods: 405 with Allow: GET, HEAD", async () => {
+    for (const method of ["POST", "PUT", "DELETE"]) {
+      const res = await fetch(`${h.base}/api/map.gray`, { method });
+      assert.equal(res.status, 405, method);
+      assert.equal(res.headers.get("allow"), "GET, HEAD");
+      await res.arrayBuffer();
+    }
+  });
+
+  test("POST type weather or map is 400; POST to an existing weather or map widget is 400", async () => {
+    h.store.update({
+      wx: { type: "weather", page: "weather", value: "1" },
+      mp: { type: "map", page: "map", width: 4, height: 3, src: "/api/map.gray?v=0123456789abcdef" },
+    });
+    const v0 = h.store.getVersion();
+    for (const type of ["weather", "map"]) {
+      const res = await fetch(`${h.base}/api/tiles/new_${type}`, { method: "POST", body: JSON.stringify({ type, value: "1" }) });
+      assert.equal(res.status, 400, type);
+      assert.match((await json(res)).error, /type must be one of tile, line, bar, donut/);
+    }
+    for (const id of ["wx", "mp"]) {
+      const res = await fetch(`${h.base}/api/tiles/${id}`, { method: "POST", body: JSON.stringify({ title: "hijack" }) });
+      assert.equal(res.status, 400, id);
+      assert.deepEqual(await json(res), { error: `widget ${id} is managed by the server` });
+    }
+    assert.equal(h.store.getVersion(), v0);
+    assert.equal(h.store.hasWidget("new_weather"), false);
+    assert.equal(h.store.getWidget("mp")!.title, "mp");
+  });
+});
+
+describe("GET /api/map.gray without the map", () => {
+  test("404 when the option is missing or returns off", async () => {
+    for (const opts of [{}, { mapImage: () => "off" as const }]) {
+      const h = await startHarness(15, opts);
+      try {
+        const res = await fetch(`${h.base}/api/map.gray`);
+        assert.equal(res.status, 404);
+        assert.deepEqual(await json(res), { error: "not found" });
+      } finally {
+        await h.close();
+      }
+    }
+  });
 });

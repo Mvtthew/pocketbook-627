@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DEMO_PAGES, DemoSource } from "../src/demo.js";
-import { orderedWidget, Store, toAsciiJson, type Widget } from "../src/state.js";
+import {
+  LIMITS,
+  orderedWidget,
+  Store,
+  toAsciiJson,
+  type MapWidget,
+  type TileWidget,
+  type WeatherWidget,
+  type Widget,
+} from "../src/state.js";
 
 const strip = (w: Widget | undefined) => ({ ...w, updatedAt: undefined });
 
@@ -136,7 +145,7 @@ test("type-specific fields apply only to matching types; patchError names the mi
   assert.equal("series" in store.getWidget("d")!, false);
   assert.equal((store.getWidget("d") as unknown as Record<string, unknown>).legend, true);
 
-  assert.match(store.patchError("t", { series: [] })!, /series applies to line, bar widgets; t is a tile/);
+  assert.match(store.patchError("t", { series: [] })!, /series applies to line, bar, weather widgets; t is a tile/);
   assert.match(store.patchError("l", { labels: [] })!, /labels applies to bar/);
   assert.match(store.patchError("d", { min: 0 })!, /min applies to line, bar/);
   assert.match(store.patchError("new", { segments: [] })!, /new is a tile/);
@@ -225,14 +234,14 @@ test("demo gives two pages: six tiles on overview, charts on trends", () => {
   );
   for (const p of state.pages) {
     for (const w of p.widgets) {
-      if (w.value !== undefined) assert.equal(typeof w.value, "string");
+      if ("value" in w && w.value !== undefined) assert.equal(typeof w.value, "string");
       assert.ok(["ok", "warn", "error", "unknown"].includes(w.status));
     }
   }
   assert.deepEqual([...builds].sort(), ["error", "ok", "warn"]);
-  assert.equal(store.getWidget("uptime")!.value, "2h 34m");
+  assert.equal((store.getWidget("uptime") as TileWidget).value, "2h 34m");
   assert.equal(store.getWidget("uptime")!.description, "since server start");
-  assert.equal(store.getWidget("clock")!.value, "12:34:56");
+  assert.equal((store.getWidget("clock") as TileWidget).value, "12:34:56");
   const req = store.getWidget("requests") as Extract<Widget, { type: "bar" }>;
   assert.deepEqual(req.labels, ["-2", "-1", "now"]);
   assert.deepEqual(req.series.map((s) => s.values.length), [3, 3]);
@@ -257,4 +266,135 @@ test("demo histories are numbers, grow per tick and stop at 60 (bars at 6)", () 
   const disk = store.getWidget("disk_use") as Extract<Widget, { type: "donut" }>;
   assert.equal(disk.segments.reduce((a, s) => a + s.value, 0), 100);
   assert.equal(disk.value, String(disk.segments[0]!.value));
+});
+
+const WEATHER_KEY_ORDER = [
+  "type", "id", "title", "w", "h", "value", "unit", "description", "series", "labels", "min", "max",
+  "icon", "night", "condition", "facts", "marks", "now", "status", "detail", "updatedAt",
+];
+
+test("weather and map keys come out in the protocol.md order", () => {
+  const store = new Store({ title: "T", initialVersion: 1 });
+  // patch keys deliberately in reverse order
+  store.update({
+    wx: {
+      detail: "d", status: "ok", now: 1, marks: ["a", "b"], facts: [{ label: "Wind", value: "3 m/s" }],
+      condition: "Snow", night: true, icon: "snow", max: 5, min: -5, labels: ["1", "2"],
+      series: [{ values: [1, 2] }], description: "x", unit: "C", value: "1", h: 1, w: 1, title: "W", type: "weather",
+    },
+    mp: { status: "warn", height: 20, width: 10, src: "/api/map.gray?v=0123456789abcdef", title: "Map", type: "map", detail: "d" },
+  });
+  assert.deepEqual(Object.keys(store.getWidget("wx")!), WEATHER_KEY_ORDER);
+  assert.deepEqual(Object.keys(store.getWidget("mp")!), ["type", "id", "title", "src", "width", "height", "status", "detail", "updatedAt"]);
+  // same order in the JSON document
+  const doc = JSON.parse(store.getStateJson());
+  assert.deepEqual(Object.keys(doc.pages[0].widgets[0]), WEATHER_KEY_ORDER);
+});
+
+test("new weather and map widgets: defaults", () => {
+  const store = new Store({ title: "T", initialVersion: 1 });
+  store.update({ wx: { type: "weather" }, mp: { type: "map" }, mq: { type: "map", width: 734, height: 864 } });
+  assert.deepEqual(strip(store.getWidget("wx")), {
+    type: "weather", id: "wx", title: "wx", value: "", series: [], status: "unknown", updatedAt: undefined,
+  });
+  assert.deepEqual(strip(store.getWidget("mp")), {
+    type: "map", id: "mp", title: "mp", width: 1, height: 1, status: "unknown", updatedAt: undefined,
+  });
+  const mq = store.getWidget("mq") as MapWidget;
+  assert.deepEqual([mq.width, mq.height, "src" in mq], [734, 864, false]);
+  // an empty value on weather stays as ""
+  store.setTile("wx", { value: "3" });
+  store.setTile("wx", { value: "" });
+  assert.equal((store.getWidget("wx") as WeatherWidget).value, "");
+});
+
+test("weather cuts: facts 6, marks 24, labels 24, series 1 x 24, now 0..23", () => {
+  const store = new Store({ title: "T", initialVersion: 1 });
+  const n30 = Array.from({ length: 30 }, (_, i) => i);
+  store.setTile("wx", {
+    type: "weather",
+    facts: [
+      { label: "", value: "skipped" },
+      ...Array.from({ length: 8 }, (_, i) => ({ label: `f${i}`, value: `v${i}` })),
+    ],
+    marks: [...n30.map(String).slice(0, 2), 7 as unknown as string, ...n30.map(String)],
+    labels: n30.map(String),
+    series: [{ label: "t", values: [...n30, NaN], shade: 3 }, { values: [1] }],
+    now: 4,
+  });
+  const w = store.getWidget("wx") as WeatherWidget;
+  assert.equal(w.facts!.length, LIMITS.maxFacts);
+  assert.deepEqual(w.facts![0], { label: "f0", value: "v0" });
+  assert.equal(w.marks!.length, 24);
+  assert.deepEqual(w.marks!.slice(0, 4), ["0", "1", "", "0"]);
+  assert.equal(w.labels!.length, LIMITS.maxWeatherPoints);
+  assert.equal(w.series.length, 1);
+  assert.deepEqual(w.series[0]!.values, n30.slice(0, 24));
+  assert.equal(w.now, 4);
+
+  for (const bad of [-1, 24, 2.5, null]) {
+    store.setTile("wx", { now: 4 });
+    store.setTile("wx", { now: bad });
+    assert.equal("now" in store.getWidget("wx")!, false, String(bad));
+  }
+  store.setTile("wx", { now: 23, icon: "rain", condition: "Rain" });
+  store.setTile("wx", { icon: "", condition: "" });
+  const w2 = store.getWidget("wx") as WeatherWidget;
+  assert.deepEqual([w2.now, w2.icon, w2.condition], [23, undefined, undefined]);
+});
+
+test("map: width/height clamped to 1..1024; empty or null src removes it", () => {
+  const store = new Store({ title: "T", initialVersion: 1 });
+  store.setTile("mp", { type: "map", width: 5000, height: 0, src: "/api/map.gray?v=1" });
+  let m = store.getWidget("mp") as MapWidget;
+  assert.deepEqual([m.width, m.height, m.src], [1024, 1, "/api/map.gray?v=1"]);
+  store.setTile("mp", { width: 734.9, height: 864 });
+  m = store.getWidget("mp") as MapWidget;
+  assert.deepEqual([m.width, m.height], [734, 864]);
+  store.setTile("mp", { src: "" });
+  assert.equal("src" in store.getWidget("mp")!, false);
+  store.setTile("mp", { src: "/x" });
+  store.setTile("mp", { src: null });
+  assert.equal("src" in store.getWidget("mp")!, false);
+});
+
+test("weather and map fields apply only to their type", () => {
+  const store = new Store({ title: "T", initialVersion: 1 });
+  store.update({ t: { value: "1" }, mp: { type: "map" }, wx: { type: "weather" } });
+  const v = store.getVersion();
+  assert.equal(store.setTile("t", { icon: "snow", facts: [{ label: "a", value: "b" }], now: 1, src: "/x", width: 5 }), false);
+  assert.equal(store.setTile("mp", { icon: "snow", series: [{ values: [1] }], value: "5" }), true); // value applies to all
+  assert.equal("icon" in store.getWidget("mp")!, false);
+  assert.equal(store.setTile("wx", { src: "/x", width: 5, segments: [] }), false);
+  assert.equal(store.getVersion(), v + 1);
+  assert.match(store.patchError("t", { now: 1 })!, /now applies to weather widgets; t is a tile/);
+  assert.match(store.patchError("wx", { src: null })!, /src applies to map widgets; wx is a weather/);
+  assert.equal(store.patchError("wx", { series: [], labels: [], min: 0, marks: [], night: false }), undefined);
+});
+
+test("an identical map or weather patch does not bump the version", () => {
+  const store = new Store({ title: "T", initialVersion: 1 });
+  const map = () => ({ type: "map" as const, title: "Map", src: "/api/map.gray?v=0123456789abcdef", width: 734, height: 864, status: "ok" as const });
+  const wx = () => ({
+    type: "weather" as const, value: "-2.4", unit: "°C", icon: "snow", night: false, condition: "Light snow",
+    facts: [{ label: "Wind", value: "3 m/s" }], series: [{ values: [1, 2, 3] }], labels: ["10", "11", "12"],
+    marks: ["1°", "", "3°"], now: 1,
+  });
+  store.update({ mp: map(), wx: wx() });
+  const v = store.getVersion();
+  assert.equal(store.update({ mp: map(), wx: wx() }), false);
+  assert.equal(store.getVersion(), v);
+  assert.equal(store.update({ mp: { ...map(), src: "/api/map.gray?v=fedcba9876543210" } }), true);
+  assert.equal(store.getVersion(), v + 1);
+});
+
+test("Rzeszów and °C are \\u escapes in getStateJson() and decode back", () => {
+  const store = new Store({ title: "T", initialVersion: 1 });
+  store.setTile("wx", { type: "weather", title: "Rzeszów, Podkarpackie", value: "-2.4", unit: "°C" });
+  const json = store.getStateJson();
+  assert.ok(json.includes("Rzesz\\u00f3w"), json);
+  assert.ok(json.includes('"\\u00b0C"'), json);
+  assert.ok(/^[\x00-\x7f]*$/.test(json));
+  const w = JSON.parse(json).pages[0].widgets[0];
+  assert.deepEqual([w.title, w.unit], ["Rzeszów, Podkarpackie", "°C"]);
 });

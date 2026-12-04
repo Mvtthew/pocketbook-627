@@ -2,15 +2,24 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import {
   isStatus,
   LIMITS,
+  POST_TYPES,
   toAsciiJson,
-  WIDGET_TYPES,
+  type PostType,
   type Segment,
   type Series,
   type State,
   type Store,
   type WidgetPatch,
-  type WidgetType,
 } from "./state.js";
+
+/** The current map picture: `width` × `height` bytes of 8-bit gray (docs/protocol.md, GET /api/map.gray). */
+export interface MapImage {
+  pixels: Buffer;
+  width: number;
+  height: number;
+  /** 16 lowercase hex digits (start of the SHA-256 of the pixels); also `v` in the map widget's `src`. */
+  hash: string;
+}
 
 export interface ServerOptions {
   /** Seconds between `: ping` comments on SSE connections. */
@@ -18,6 +27,12 @@ export interface ServerOptions {
   /** Reconnect delay sent to SSE clients in the `retry:` field, in ms. */
   retryMs?: number;
   log?: (msg: string) => void;
+  /**
+   * The map image for GET /api/map.gray: the image, undefined before the
+   * first one is built (503), or "off" when the server runs without the map
+   * (404). Leaving the option out is the same as "off".
+   */
+  mapImage?: () => MapImage | undefined | "off";
 }
 
 const MAX_BODY_BYTES = 16 * 1024;
@@ -137,8 +152,8 @@ export function parseTilePatch(raw: unknown): WidgetPatch | string {
     patch.status = obj.status;
   }
   if ("type" in obj) {
-    if (!(WIDGET_TYPES as readonly unknown[]).includes(obj.type)) return `type must be one of ${WIDGET_TYPES.join(", ")}`;
-    patch.type = obj.type as WidgetType;
+    if (!(POST_TYPES as readonly unknown[]).includes(obj.type)) return `type must be one of ${POST_TYPES.join(", ")}`;
+    patch.type = obj.type as PostType;
   }
   if ("page" in obj) {
     if (typeof obj.page !== "string" || !TILE_ID_RE.test(obj.page)) return "page must match [A-Za-z0-9_-]{1,64}";
@@ -280,6 +295,11 @@ export function createServer(store: Store, opts: ServerOptions): http.Server {
       sendJson(res, 400, { error: patch });
       return;
     }
+    const existing = store.getWidget(id);
+    if (existing && (existing.type === "weather" || existing.type === "map")) {
+      sendJson(res, 400, { error: `widget ${id} is managed by the server` });
+      return;
+    }
     const rejected = store.patchError(id, patch);
     if (rejected) {
       sendJson(res, 400, { error: rejected });
@@ -289,6 +309,32 @@ export function createServer(store: Store, opts: ServerOptions): http.Server {
     store.setTile(id, patch);
     log(`widget ${id} set via POST`);
     sendJson(res, created ? 201 : 200, { version: store.getVersion(), tile: store.getWidget(id) });
+  }
+
+  function handleMapImage(req: IncomingMessage, res: ServerResponse): void {
+    const img = opts.mapImage?.() ?? (opts.mapImage ? undefined : "off");
+    if (img === "off") return sendJson(res, 404, { error: "not found" });
+    if (img === undefined) return sendJson(res, 503, { error: "map not ready" }, { "Retry-After": "30" });
+    if (img.pixels.length !== img.width * img.height) {
+      log(`error: map image is ${img.pixels.length} bytes, expected ${img.width}x${img.height}`);
+      return sendJson(res, 503, { error: "map not ready" }, { "Retry-After": "30" });
+    }
+    const etag = `"${img.hash}"`;
+    if (ifNoneMatchHits(req.headers["if-none-match"], etag)) {
+      res.writeHead(304, { ETag: etag, "Cache-Control": "no-cache" });
+      res.end();
+      return;
+    }
+    res.writeHead(200, {
+      "Content-Type": "application/octet-stream",
+      "Content-Length": img.pixels.length,
+      ETag: etag,
+      "X-Image-Width": String(img.width),
+      "X-Image-Height": String(img.height),
+      "Cache-Control": "no-cache",
+    });
+    if (req.method === "HEAD") res.end();
+    else res.end(img.pixels);
   }
 
   const server = http.createServer((req, res) => {
@@ -308,6 +354,10 @@ export function createServer(store: Store, opts: ServerOptions): http.Server {
     if (path === "/api/health") {
       if (!isGet) return methodNotAllowed(res, "GET, HEAD");
       return sendJson(res, 200, { ok: true });
+    }
+    if (path === "/api/map.gray") {
+      if (!isGet) return methodNotAllowed(res, "GET, HEAD");
+      return handleMapImage(req, res);
     }
     const m = /^\/api\/tiles\/([^/]+)$/.exec(path);
     if (m) {

@@ -2,6 +2,7 @@
 #include "chart.h"
 
 #include <math.h>
+#include <string.h>
 
 #define CHART_TWO_PI 6.28318530717958647692f
 
@@ -149,4 +150,67 @@ int chart_legend(const widget_t *w, chart_entry *out, int max)
         }
     }
     return k;
+}
+
+static rect mk_rect(int x, int y, int w, int h)
+{
+    rect r = { x, y, w, h };
+    if (w <= 0 || h <= 0) {
+        rect z = { 0, 0, 0, 0 };
+        return z;
+    }
+    return r;
+}
+
+void chart_weather_layout(int x, int y, int w, int h, int n_facts, int row_h,
+                          wx_layout *out)
+{
+    memset(out, 0, sizeof *out);
+    if (w <= 0 || h <= 0)
+        return;
+    if (n_facts < 0) n_facts = 0;
+    if (row_h < 1) row_h = 1;
+
+    int side = h * 3 / 10;
+    if (side > WX_ICON_MAX) side = WX_ICON_MAX;
+    if (side > w / 2) side = w / 2;
+    out->icon = mk_rect(x, y, side, side);
+    int tx = x + side + (side > 0 ? WX_GAP : 0), tw = x + w - tx;
+    int th = side * 6 / 10;
+    out->temp = mk_rect(tx, y, tw, th);
+    out->cond = mk_rect(tx, y + th, tw, side - th);
+
+    int cols = n_facts > 3 ? 2 : 1;
+    int rows = n_facts > 0 ? (n_facts + cols - 1) / cols : 0;
+    int facts_h = rows * row_h;
+    int top = y + side + WX_GAP;          /* below the icon block */
+    int left = y + h - top;               /* space below it */
+
+    int chart_h = left - (facts_h > 0 ? facts_h + WX_GAP : 0) - row_h;
+    int show_facts = facts_h > 0, show_chart = 1;
+    if (chart_h < WX_MIN_CHART_H) {
+        show_facts = 0;
+        chart_h = left - row_h;
+        if (chart_h < WX_MIN_CHART_H) {
+            show_chart = 0;
+            show_facts = facts_h > 0 && facts_h <= left;
+        }
+    }
+    if (show_facts) {
+        out->facts = mk_rect(x, top, w, facts_h);
+        out->fact_rows = rows;
+        out->fact_cols = cols;
+        top += facts_h + WX_GAP;
+    }
+    if (show_chart) {
+        out->chart = mk_rect(x, top, w, chart_h);
+        out->labels = mk_rect(x, top + chart_h, w, row_h);
+    }
+}
+
+int chart_now_x(int now, int n, int x0, int w)
+{
+    if (now < 0 || now >= n)
+        return -1;
+    return chart_x(now, n, x0, w);
 }

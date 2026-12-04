@@ -1,6 +1,7 @@
 /* state.c: dashboard state parser. See state.h. */
 #include "state.h"
 
+#include "image.h"
 #include "../third_party/cJSON.h"
 
 #include <float.h>
@@ -95,6 +96,10 @@ static widget_kind kind_of(const char *type)
         return W_BAR;
     if (strcmp(type, "donut") == 0)
         return W_DONUT;
+    if (strcmp(type, "weather") == 0)
+        return W_WEATHER;
+    if (strcmp(type, "map") == 0)
+        return W_MAP;
     return W_OTHER;
 }
 
@@ -144,17 +149,24 @@ static void parse_series(widget_t *d, const cJSON *w, int keep_last)
     }
 }
 
-static void parse_labels(widget_t *d, const cJSON *w)
+/* Up to cap strings of arr into dst (stride bytes each); a non-string
+ * counts as "" so the indexes stay aligned with the points. */
+static void parse_str_array(const cJSON *arr, char *dst, size_t stride, int cap, int *n)
 {
     const cJSON *it;
-    cJSON_ArrayForEach(it, cJSON_GetObjectItemCaseSensitive(w, "labels")) {
-        if (d->n_labels >= PBM_MAX_BARS)
+    cJSON_ArrayForEach(it, arr) {
+        if (*n >= cap)
             break;
-        /* a non-string counts as "" so the indexes stay aligned */
-        copy_utf8(d->labels[d->n_labels], sizeof d->labels[0],
+        copy_utf8(dst + (size_t)*n * stride, stride,
                   cJSON_IsString(it) ? it->valuestring : NULL);
-        d->n_labels++;
+        (*n)++;
     }
+}
+
+static void parse_labels(widget_t *d, const cJSON *w)
+{
+    parse_str_array(cJSON_GetObjectItemCaseSensitive(w, "labels"), d->labels[0],
+                    sizeof d->labels[0], PBM_MAX_BARS, &d->n_labels);
 }
 
 static void parse_segments(widget_t *d, const cJSON *w)
@@ -171,6 +183,46 @@ static void parse_segments(widget_t *d, const cJSON *w)
         const cJSON *v = cJSON_GetObjectItemCaseSensitive(it, "value");
         g->value = cJSON_IsNumber(v) && v->valuedouble > 0 ? float_of(v->valuedouble) : 0.0f;
     }
+}
+
+static void parse_weather(widget_t *d, const cJSON *w)
+{
+    parse_series(d, w, 0);
+    if (d->n_series > 1) {   /* only the first series is used */
+        memset(&d->series[1], 0, sizeof d->series - sizeof d->series[0]);
+        d->n_series = 1;
+    }
+    parse_labels(d, w);
+    parse_str_array(cJSON_GetObjectItemCaseSensitive(w, "marks"), d->marks[0],
+                    sizeof d->marks[0], PBM_MAX_BARS, &d->n_marks);
+    const cJSON *it;
+    cJSON_ArrayForEach(it, cJSON_GetObjectItemCaseSensitive(w, "facts")) {
+        if (d->n_facts >= PBM_MAX_FACTS)
+            break;
+        const char *label = cJSON_IsObject(it) ? get_str(it, "label") : NULL;
+        if (!label || !*label)
+            continue;
+        fact_t *f = &d->facts[d->n_facts++];
+        copy_utf8(f->label, sizeof f->label, label);
+        copy_utf8(f->value, sizeof f->value, get_str(it, "value"));
+    }
+    copy_utf8(d->icon, sizeof d->icon, get_str(w, "icon"));
+    d->night = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(w, "night"));
+    copy_utf8(d->condition, sizeof d->condition, get_str(w, "condition"));
+    int now = int_of(cJSON_GetObjectItemCaseSensitive(w, "now"), -1, PBM_MAX_BARS, -1);
+    int pts = d->n_series ? d->series[0].n : 0;
+    d->now = (now >= 0 && now < pts) ? now : -1;
+}
+
+static void parse_map(widget_t *d, const cJSON *w)
+{
+    const char *src = get_str(w, "src");
+    /* a longer src is ignored, never cut: a cut URL would be wrong */
+    if (src && src[0] == '/' && strlen(src) < sizeof d->src)
+        memcpy(d->src, src, strlen(src) + 1);
+    /* cut to MAX+1, not MAX, so img_dims_ok rejects a too large size */
+    d->img_w = int_of(cJSON_GetObjectItemCaseSensitive(w, "width"), 0, PBM_IMG_MAX_SIDE + 1, 0);
+    d->img_h = int_of(cJSON_GetObjectItemCaseSensitive(w, "height"), 0, PBM_IMG_MAX_SIDE + 1, 0);
 }
 
 /* d comes zeroed from calloc (see state.h). v1: a 1x1 tile, type ignored. */
@@ -206,6 +258,12 @@ static void parse_widget(widget_t *d, const cJSON *w, int v1)
         break;
     case W_DONUT:
         parse_segments(d, w);
+        break;
+    case W_WEATHER:
+        parse_weather(d, w);
+        break;
+    case W_MAP:
+        parse_map(d, w);
         break;
     default:
         break;
@@ -323,6 +381,10 @@ dash_state *state_parse(const char *json, size_t len, char *err, size_t n)
     }
     for (int i = 0; i < s->n_pages; i++)
         s->n_widgets_all += s->pages[i].n_widgets;
+    /* only this map gets the downloaded image (protocol.md `### map`) */
+    widget_t *main_map = (widget_t *)state_find_image(s);
+    if (main_map)
+        main_map->img_main = 1;
     return s;
 }
 
@@ -369,4 +431,19 @@ int page_follow(const dash_state *s, const char *id, int cur)
     if (cur > s->n_pages - 1)
         cur = s->n_pages - 1;
     return cur < 0 ? 0 : cur;
+}
+
+const widget_t *state_find_image(const dash_state *s)
+{
+    if (!s)
+        return NULL;
+    for (int i = 0; i < s->n_pages; i++) {
+        const page_t *p = &s->pages[i];
+        for (int j = 0; j < p->n_widgets; j++) {
+            const widget_t *w = &p->widgets[j];
+            if (w->kind == W_MAP && w->src[0] && img_dims_ok(w->img_w, w->img_h))
+                return w;
+        }
+    }
+    return NULL;
 }

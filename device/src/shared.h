@@ -7,6 +7,14 @@
  *   If the UI does not take it in time, the worker frees it on the next
  *   publish. `last_ok_*` are refreshed on every successful exchange
  *   (200, 304, SSE bytes) without a `seq` bump; read them when you redraw.
+ *   img_pending a downloaded map image (image worker), taken like `pending`:
+ *            set it to NULL under the lock and own it (img_free). A newer
+ *            one replaces (and frees) one not taken yet.
+ *   img_err  the last image download error, "" when ok; set with a `seq`
+ *            bump when the text changes.
+ * Worker -> image worker (set in publish(), with a broadcast):
+ *   img_want the `src` of state_find_image() of the newest state, "" = none;
+ *   img_want_w/h its width/height. Copies: the state belongs to the UI.
  * UI -> worker: set the field under the lock, then pthread_cond_broadcast.
  *   stop     ask the worker to end (net_stop does this).
  *   force    refresh now: poll immediately / reconnect SSE without backoff.
@@ -22,6 +30,7 @@
 #include <pthread.h>
 #include <time.h>
 
+#include "image.h"
 #include "state.h"
 
 typedef enum { CONN_STARTING, CONN_WAIT_NET, CONN_CONNECTING, CONN_LIVE, CONN_RETRY, CONN_STOPPED } conn_state;
@@ -36,6 +45,11 @@ typedef struct {
     time_t last_ok_wall;
     double last_ok_mono;
     unsigned seq;
+    pbm_image *img_pending;
+    char img_err[128];
+    /* worker -> image worker */
+    char img_want[256];
+    int img_want_w, img_want_h;
     /* UI -> worker */
     int stop, force, net_ok, need_net;
     unsigned net_gen;
@@ -45,7 +59,7 @@ typedef struct {
  * allows it), conn = CONN_STARTING, net_ok = net_ok_initial. */
 void shared_init(shared_t *sh, int net_ok_initial);
 
-/* Free `pending` and destroy mu/cv. Call after net_stop. */
+/* Free `pending` and `img_pending` and destroy mu/cv. Call after net_stop. */
 void shared_destroy(shared_t *sh);
 
 /* Seconds from CLOCK_BOOTTIME if defined, else CLOCK_MONOTONIC. */

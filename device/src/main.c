@@ -19,6 +19,7 @@
 #include "shared.h"
 #include "state.h"
 #include "ui.h"
+#include "widgets.h"
 
 #define CFG_PATH  PBM_DATA_DIR "/pbmonitor.cfg"
 #define LOG_PATH  PBM_DATA_DIR "/pbmonitor.log"
@@ -39,6 +40,7 @@ static int inited, net_running, in_background, shows;
 
 static dash_state *current;
 static unsigned seen_seq;
+static char cur_img_err[128];   /* last image error handed to widgets */
 static conn_state cur_conn = CONN_STARTING;
 static char cur_err[128];
 static time_t cur_last_ok_wall;
@@ -177,11 +179,20 @@ static void tick(void)
 
     int changed = 0;
     dash_state *taken = NULL;
+    pbm_image *img = NULL;
+    char img_err[sizeof cur_img_err];
+    int img_err_changed = 0;
     pthread_mutex_lock(&sh.mu);
     if (sh.seq != seen_seq) {
         seen_seq = sh.seq;
         taken = sh.pending;
         sh.pending = NULL;
+        img = sh.img_pending;
+        sh.img_pending = NULL;
+        if (strcmp(sh.img_err, cur_img_err) != 0) {
+            snprintf(img_err, sizeof img_err, "%s", sh.img_err);
+            img_err_changed = 1;
+        }
         if (sh.conn != cur_conn || strcmp(sh.err, cur_err) != 0)
             changed = 1;
         cur_conn = sh.conn;
@@ -192,6 +203,17 @@ static void tick(void)
     cur_last_ok_wall = sh.last_ok_wall;
     cur_last_ok_mono = sh.last_ok_mono;
     pthread_mutex_unlock(&sh.mu);
+
+    if (img) {
+        LOGD("image %s %dx%d taken", img->src, img->w, img->h);
+        widgets_set_image(img);   /* owns it now */
+        changed = 1;
+    }
+    if (img_err_changed) {
+        snprintf(cur_img_err, sizeof cur_img_err, "%s", img_err);
+        widgets_set_image_error(cur_img_err);
+        changed = 1;
+    }
 
     if (taken) {
         state_free(current);

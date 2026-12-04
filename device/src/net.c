@@ -1,6 +1,9 @@
 /* net.c: network worker thread. Polls GET /api/state or follows
  * GET /api/events (SSE), publishes parsed states into shared_t.
- * No InkView here, ever: this runs on the worker thread. */
+ * A second thread (the image worker, started and joined by the first)
+ * downloads the map image named in shared_t.img_want on its own
+ * connection (protocol.md `GET /api/map.gray`).
+ * No InkView here, ever: this runs on the worker threads. */
 #include "net.h"
 
 #include <curl/curl.h>
@@ -17,6 +20,7 @@
 #define PBM_HAVE_RES_INIT 1
 #endif
 
+#include "image.h"
 #include "log.h"
 #include "sse.h"
 #include "state.h"
@@ -29,6 +33,8 @@
 #define NET_BACKOFF_MAX 60.0
 #define NET_WAIT_NET_STEP 2.0
 #define NET_STREAM_OK_SEC 30.0 /* an SSE stream this old counts as good */
+#define IMG_TIMEOUT 60L
+#define IMG_IDLE_WAIT 60.0 /* re-check period while there is nothing to fetch */
 
 /* Result of one attempt. */
 enum { R_OK, R_FAIL, R_STOPPED, R_FORCED };
@@ -114,7 +120,17 @@ static void publish(net_ctx *c, dash_state *st)
         if (st->pages[i].n_widgets_total > st->pages[i].n_widgets)
             LOGW("net: page '%s' has %d widgets, only the first %d kept", st->pages[i].id,
                  st->pages[i].n_widgets_total, st->pages[i].n_widgets);
+    /* the image worker's want: copies, st belongs to the UI after unlock */
+    const widget_t *mw = state_find_image(st);
     pthread_mutex_lock(&sh->mu);
+    if (mw) {
+        snprintf(sh->img_want, sizeof sh->img_want, "%s", mw->src);
+        sh->img_want_w = mw->img_w;
+        sh->img_want_h = mw->img_h;
+    } else {
+        sh->img_want[0] = '\0';
+        sh->img_want_w = sh->img_want_h = 0;
+    }
     if (sh->pending) {
         LOGD("net: dropping untaken state v=%lld", sh->pending->version);
         state_free(sh->pending);
@@ -207,9 +223,9 @@ static double next_backoff(double cur, double base, double cap)
     return b > cap ? cap : b;
 }
 
-static double jitter(net_ctx *c, double secs)
+static double jitter(unsigned *rnd, double secs)
 {
-    double r = (double)rand_r(&c->rnd) / RAND_MAX; /* 0..1 */
+    double r = (double)rand_r(rnd) / RAND_MAX; /* 0..1 */
     return secs * (0.8 + 0.4 * r);
 }
 
@@ -502,6 +518,294 @@ static int sse_once(net_ctx *c)
     return R_FAIL;
 }
 
+/* ---- image worker ------------------------------------------------------ */
+
+/* Runs beside the state worker. Never touches need_net, conn or force:
+ * those belong to the state worker. */
+typedef struct {
+    shared_t *sh;
+    char server_url[sizeof ((pbm_config *)0)->server_url];
+    char have_src[256]; /* src of the last image handed to the UI */
+    char fail_src[256]; /* src the backoff below applies to, "" = none */
+    double backoff, retry_at;
+    unsigned rnd;
+
+    /* per request */
+    CURL *h;
+    char errbuf[CURL_ERROR_SIZE];
+    int abort_reason;
+    int status_checked;
+    long http_code;
+    int hdr_w, hdr_h;   /* X-Image-Width/Height, 0 = not sent, IMG_HDR_BAD = invalid */
+    unsigned char *buf; /* malloc(cap) */
+    size_t len, cap;
+} img_ctx;
+
+static int img_xferinfo(void *ud, curl_off_t dlt, curl_off_t dln, curl_off_t ult, curl_off_t uln)
+{
+    (void)dlt; (void)dln; (void)ult; (void)uln;
+    img_ctx *c = ud;
+    pthread_mutex_lock(&c->sh->mu);
+    int stop = c->sh->stop;
+    pthread_mutex_unlock(&c->sh->mu);
+    if (stop) {
+        c->abort_reason = AB_STOP;
+        return 1;
+    }
+    return 0;
+}
+
+static size_t img_header(char *p, size_t sz, size_t nm, void *ud)
+{
+    img_ctx *c = ud;
+    size_t n = sz * nm;
+    if (n >= 5 && strncmp(p, "HTTP/", 5) == 0) {
+        c->hdr_w = c->hdr_h = 0; /* new response */
+    } else {
+        img_header_dim(p, n, "X-Image-Width", &c->hdr_w);
+        img_header_dim(p, n, "X-Image-Height", &c->hdr_h);
+    }
+    return n;
+}
+
+static size_t img_write(char *p, size_t sz, size_t nm, void *ud)
+{
+    img_ctx *c = ud;
+    size_t n = sz * nm;
+    if (!c->status_checked) {
+        c->status_checked = 1;
+        curl_easy_getinfo(c->h, CURLINFO_RESPONSE_CODE, &c->http_code);
+        if (c->http_code != 200) {
+            c->abort_reason = AB_STATUS;
+            return 0;
+        }
+    }
+    if (n > c->cap - c->len) {
+        c->abort_reason = AB_TOOBIG;
+        return 0;
+    }
+    memcpy(c->buf + c->len, p, n);
+    c->len += n;
+    return n;
+}
+
+/* Download src (w x h). Returns R_OK with *out set, R_STOPPED, or R_FAIL
+ * with a message in err. */
+static int img_fetch(img_ctx *c, const char *src, int w, int h, pbm_image **out, char *err,
+                     size_t errn)
+{
+    *out = NULL;
+    if (!img_dims_ok(w, h)) {
+        snprintf(err, errn, "image too large");
+        return R_FAIL;
+    }
+    c->cap = (size_t)w * (size_t)h;
+    c->buf = malloc(c->cap);
+    if (!c->buf) {
+        snprintf(err, errn, "out of memory for %dx%d image", w, h);
+        return R_FAIL;
+    }
+    char url[512];
+    snprintf(url, sizeof url, "%s%s", c->server_url, src);
+    CURL *hd = curl_easy_init();
+    if (!hd) {
+        free(c->buf);
+        c->buf = NULL;
+        snprintf(err, errn, "curl_easy_init failed");
+        return R_FAIL;
+    }
+    c->h = hd;
+    c->len = 0;
+    c->errbuf[0] = '\0';
+    c->abort_reason = AB_NONE;
+    c->status_checked = 0;
+    c->http_code = 0;
+    c->hdr_w = c->hdr_h = 0;
+    curl_easy_setopt(hd, CURLOPT_URL, url);
+    curl_easy_setopt(hd, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(hd, CURLOPT_CONNECTTIMEOUT, NET_CONNECT_TIMEOUT);
+    curl_easy_setopt(hd, CURLOPT_TIMEOUT, IMG_TIMEOUT);
+    curl_easy_setopt(hd, CURLOPT_USERAGENT, NET_UA);
+    curl_easy_setopt(hd, CURLOPT_ERRORBUFFER, c->errbuf);
+    curl_easy_setopt(hd, CURLOPT_FOLLOWLOCATION, 0L);
+#if LIBCURL_VERSION_NUM >= 0x075500 /* 7.85.0 */
+    curl_easy_setopt(hd, CURLOPT_PROTOCOLS_STR, "http");
+#else
+    curl_easy_setopt(hd, CURLOPT_PROTOCOLS, (long)CURLPROTO_HTTP);
+#endif
+    curl_easy_setopt(hd, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(hd, CURLOPT_XFERINFOFUNCTION, img_xferinfo);
+    curl_easy_setopt(hd, CURLOPT_XFERINFODATA, c);
+    curl_easy_setopt(hd, CURLOPT_HEADERFUNCTION, img_header);
+    curl_easy_setopt(hd, CURLOPT_HEADERDATA, c);
+    curl_easy_setopt(hd, CURLOPT_WRITEFUNCTION, img_write);
+    curl_easy_setopt(hd, CURLOPT_WRITEDATA, c);
+
+    LOGD("img: GET %s (%dx%d)", url, w, h);
+    CURLcode rc = curl_easy_perform(hd);
+    if (!c->status_checked)
+        curl_easy_getinfo(hd, CURLINFO_RESPONSE_CODE, &c->http_code);
+    curl_easy_cleanup(hd);
+    c->h = NULL;
+
+    int r = R_FAIL;
+    if (c->abort_reason == AB_STOP) {
+        r = R_STOPPED;
+    } else if (c->abort_reason == AB_STATUS) {
+        snprintf(err, errn, "HTTP %ld", c->http_code);
+    } else if (c->abort_reason == AB_TOOBIG) {
+        snprintf(err, errn, "image is over %zu bytes, expected %zu", c->cap, c->cap);
+    } else if (rc != CURLE_OK) {
+        snprintf(err, errn, "%s", c->errbuf[0] ? c->errbuf : curl_easy_strerror(rc));
+        size_t l = strlen(err);
+        if (l && err[l - 1] == '\n')
+            err[l - 1] = '\0';
+    } else if (c->http_code != 200) { /* no body: the write callback never ran */
+        snprintf(err, errn, "HTTP %ld", c->http_code);
+    } else if (img_check(c->len, w, h, c->hdr_w, c->hdr_h, err, errn) == 0) {
+        pbm_image *img = malloc(sizeof *img);
+        if (!img) {
+            snprintf(err, errn, "out of memory");
+        } else {
+            snprintf(img->src, sizeof img->src, "%s", src);
+            img->w = w;
+            img->h = h;
+            img->px = c->buf;
+            c->buf = NULL;
+            *out = img;
+            r = R_OK;
+        }
+    }
+    free(c->buf);
+    c->buf = NULL;
+    return r;
+}
+
+/* Clear img_err (sh->mu held); a seq bump only when it was set. */
+static void img_err_clear_locked(shared_t *sh)
+{
+    if (!sh->img_err[0])
+        return;
+    sh->img_err[0] = '\0';
+    sh->seq++;
+    pthread_cond_broadcast(&sh->cv);
+}
+
+/* Wait for a src to fetch (copied into src/w/h) and for net_ok.
+ * Clears img_err when there is no map any more and when a fetch starts
+ * for another src than the one that failed, so an old error never shows
+ * for the new map. Returns 1 on stop. */
+static int img_wait_want(img_ctx *c, char *src, size_t srcn, int *w, int *h)
+{
+    shared_t *sh = c->sh;
+    pthread_mutex_lock(&sh->mu);
+    for (;;) {
+        if (sh->stop)
+            break;
+        const char *want = sh->img_want;
+        if (!want[0])
+            img_err_clear_locked(sh);
+        if (!want[0] || strcmp(want, c->have_src) == 0) {
+            shared_timedwait(sh, IMG_IDLE_WAIT);
+            continue;
+        }
+        if (strcmp(want, c->fail_src) == 0) {
+            double rem = c->retry_at - mono_now();
+            if (rem > 0) {
+                shared_timedwait(sh, rem);
+                continue;
+            }
+        }
+        if (!sh->net_ok) { /* the state worker asks the UI for Wi-Fi */
+            shared_timedwait(sh, NET_WAIT_NET_STEP);
+            continue;
+        }
+        if (strcmp(want, c->fail_src) != 0)
+            img_err_clear_locked(sh);
+        snprintf(src, srcn, "%s", want);
+        *w = sh->img_want_w;
+        *h = sh->img_want_h;
+        break;
+    }
+    int s = sh->stop;
+    pthread_mutex_unlock(&sh->mu);
+    return s;
+}
+
+static void *img_thread(void *arg)
+{
+    img_ctx *c = arg;
+    shared_t *sh = c->sh;
+    char src[256], err[128];
+    int w, h;
+
+    LOGI("img: worker start");
+    while (!img_wait_want(c, src, sizeof src, &w, &h)) {
+        if (strcmp(src, c->fail_src) != 0) { /* a new src: no backoff */
+            c->fail_src[0] = '\0';
+            c->backoff = 0;
+        }
+        double t0 = mono_now();
+        pbm_image *img = NULL;
+        err[0] = '\0';
+        int r = img_fetch(c, src, w, h, &img, err, sizeof err);
+        if (r == R_STOPPED)
+            break;
+        if (r == R_OK) {
+            pthread_mutex_lock(&sh->mu);
+            if (sh->img_pending)
+                LOGD("img: dropping untaken image %s", sh->img_pending->src);
+            img_free(sh->img_pending);
+            sh->img_pending = img; /* the UI owns it once taken */
+            sh->img_err[0] = '\0';
+            sh->seq++;
+            pthread_cond_broadcast(&sh->cv);
+            pthread_mutex_unlock(&sh->mu);
+            snprintf(c->have_src, sizeof c->have_src, "%s", src);
+            c->fail_src[0] = '\0';
+            c->backoff = 0;
+            LOGI("img: got %s %dx%d in %.1f s", src, w, h, mono_now() - t0);
+            continue;
+        }
+        pthread_mutex_lock(&sh->mu);
+        if (strcmp(sh->img_err, err) != 0) {
+            snprintf(sh->img_err, sizeof sh->img_err, "%s", err);
+            sh->seq++;
+            pthread_cond_broadcast(&sh->cv);
+        }
+        pthread_mutex_unlock(&sh->mu);
+        snprintf(c->fail_src, sizeof c->fail_src, "%s", src);
+        c->backoff = next_backoff(c->backoff, NET_BACKOFF_MIN, NET_BACKOFF_MAX);
+        double wait = jitter(&c->rnd, c->backoff);
+        c->retry_at = mono_now() + wait;
+        LOGW("img: %s error: %s, retry in %.1f s", src, err, wait);
+    }
+    LOGI("img: worker end");
+    free(c);
+    return NULL;
+}
+
+/* Start the image worker; on failure log it and report it in img_err. */
+static int img_start(net_ctx *n, pthread_t *th)
+{
+    img_ctx *c = calloc(1, sizeof *c);
+    if (c) {
+        c->sh = n->sh;
+        snprintf(c->server_url, sizeof c->server_url, "%s", n->cfg.server_url);
+        c->rnd = n->rnd ^ 0x9e3779b9u;
+        if (pthread_create(th, NULL, img_thread, c) == 0)
+            return 0;
+        free(c);
+    }
+    LOGE("img: worker did not start");
+    pthread_mutex_lock(&n->sh->mu);
+    snprintf(n->sh->img_err, sizeof n->sh->img_err, "image worker did not start");
+    n->sh->seq++;
+    pthread_cond_broadcast(&n->sh->cv);
+    pthread_mutex_unlock(&n->sh->mu);
+    return -1;
+}
+
 /* ---- thread ----------------------------------------------------------- */
 
 static void *net_thread(void *arg)
@@ -511,6 +815,8 @@ static void *net_thread(void *arg)
     int poll = c->cfg.mode == MODE_POLL, poll_live = 0;
 
     LOGI("net: worker start, %s %s", poll ? "poll" : "sse", c->cfg.server_url);
+    pthread_t img_th;
+    int img_ok = img_start(c, &img_th) == 0;
     for (;;) {
         if (gate_net(c))
             break;
@@ -546,7 +852,7 @@ static void *net_thread(void *arg)
                                                                              : NET_BACKOFF_MAX)
                               : NET_BACKOFF_MAX;
             backoff = next_backoff(backoff, base, cap);
-            wait = jitter(c, backoff);
+            wait = jitter(&c->rnd, backoff);
             if (c->need_net)
                 set_need_net(c);
             char msg[128];
@@ -557,6 +863,8 @@ static void *net_thread(void *arg)
         if (wait_for(c, wait))
             break;
     }
+    if (img_ok)
+        pthread_join(img_th, NULL); /* stop is set: it ends within ~1 s */
     set_conn(c, CONN_STOPPED, NULL);
     LOGI("net: worker end");
     sse_free(c->sp);

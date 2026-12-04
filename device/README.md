@@ -77,6 +77,24 @@ footer. An unknown widget type shows a placeholder. The details are in
 `../docs/protocol.md`. The app keeps the shown page by its id, so it stays on the same
 page across updates; if the page disappears, it shows the nearest one.
 
+### Weather and map widgets
+
+- `weather`: current conditions (icon, temperature, condition text), up to 6 facts,
+  and a chart of the next hours with the past part shaded and a marker at "now".
+- `map`: a grayscale picture rendered by the server (with the demo server: a weather
+  map 734x864, one page). The state only names it (`src`, `width`, `height`); the app
+  downloads `<server_url><src>` (raw 8-bit gray, `GET /api/map.gray` in the protocol)
+  on a second worker thread with its own connection, beside the polling or the SSE
+  stream. It downloads only when `src` changes, and only the first `map` widget with a
+  valid `src` and size (at most 1024 px a side and 768 KiB). Until the image is there
+  the widget shows "loading map", or the download error while there is no image. A
+  failed download is retried after 5 s, doubling up to 60 s; a new `src` is tried at
+  once. The image must have exactly `width` x `height` bytes; anything else is an error.
+
+Log lines: `img: got /api/map.gray?v=... 734x864 in 0.4 s` after each download, and
+`img: <src> error: <text>, retry in N s` (warn) after a failed one. `img: worker start`
+/ `img: worker end` frame the thread's life.
+
 ### Configuration (`<drive>/pbmonitor/pbmonitor.cfg`)
 
 If the file is missing at start, the app writes the commented sample there and uses
@@ -117,5 +135,6 @@ asks the server for fresh data at once.
 
 `<drive>/pbmonitor/pbmonitor.log`, rotated to `pbmonitor.log.1` at 256 KB. It records
 the start (firmware, model, config), the screen and panel values (`screen before:` /
-`screen after:`), every key code and key event, page turns, battery charging changes, connection changes, and a
+`screen after:`), every key code and key event, page turns, battery charging changes, connection changes, map image downloads and
+errors (`img:`), and a
 heartbeat every 10 min (uptime, battery, network, connection state).
