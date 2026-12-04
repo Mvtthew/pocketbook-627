@@ -226,20 +226,30 @@ void ui_render(const dash_state *st, const ui_status *s, int force_full)
         sp[i].w = pg->widgets[i].w;
         sp[i].h = pg->widgets[i].h;
     }
+    /* The footer strip is reserved only when it has "+N more" to show;
+     * otherwise the widgets use the screen down to the bottom margin. The
+     * footer height changes cell sizes, not how many widgets fit. */
+    int all = pg && pg->n_widgets_total > total ? pg->n_widgets_total : total;
+    int ftr_h = all > total ? FTR_H : 0;
     rect rects[LAYOUT_MAX_SHOWN];
-    int shown = total ? layout_flow(sw, sh, HDR_H, FTR_H, pg->cols, pg->rows, sp, total,
+    int shown = 0;
+    for (;;) {
+        shown = total ? layout_flow(sw, sh, HDR_H, ftr_h, pg->cols, pg->rows, sp, total,
                                     rects, LAYOUT_MAX_SHOWN)
                       : 0;
-    if (shown < 0)
-        shown = 0;
-    if (shown > LAYOUT_MAX_SHOWN)
-        shown = LAYOUT_MAX_SHOWN;
+        if (shown < 0)
+            shown = 0;
+        if (shown > LAYOUT_MAX_SHOWN)
+            shown = LAYOUT_MAX_SHOWN;
+        if (ftr_h || all <= shown)
+            break;
+        ftr_h = FTR_H;                            /* overflow: make room for "+N more" */
+    }
 
     header_t hdr;
     char hkey[sizeof prev_hdr], fkey[sizeof prev_ftr] = "";
     header_build(&hdr, st, pg, page, s);
     header_key(&hdr, hkey, sizeof hkey);
-    int all = pg && pg->n_widgets_total > total ? pg->n_widgets_total : total;
     if (all > shown)
         snprintf(fkey, sizeof fkey, "+%d more", all - shown);
 
@@ -282,7 +292,7 @@ void ui_render(const dash_state *st, const ui_status *s, int force_full)
     if (hdr_changed)
         BBOX_ADD(0, 0, sw, HDR_H);
     if (ftr_changed)
-        BBOX_ADD(0, sh - FTR_H, sw, FTR_H);
+        BBOX_ADD(0, sh - FTR_H, sw, FTR_H);       /* also clears an old footer */
 #undef BBOX_ADD
     if (bx1 > sw)
         bx1 = sw;
@@ -304,7 +314,7 @@ void ui_render(const dash_state *st, const ui_status *s, int force_full)
         widget_draw(&pg->widgets[i], rects[i]);
     if (!shown && use_font(f_r24, DGRAY))
         DrawTextRect(LAYOUT_MARGIN, HDR_H + LAYOUT_MARGIN, sw - 2 * LAYOUT_MARGIN,
-                     sh - HDR_H - FTR_H - 2 * LAYOUT_MARGIN,
+                     sh - HDR_H - ftr_h - 2 * LAYOUT_MARGIN,
                      st ? "No widgets" : "Waiting for data\xE2\x80\xA6",
                      ALIGN_CENTER | VALIGN_MIDDLE | DOTS);
     if (fkey[0] && use_font(f_r20, BLACK))
