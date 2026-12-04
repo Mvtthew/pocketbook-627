@@ -5,6 +5,7 @@ import { loadConfig } from "../src/config.js";
 import { EUMETVIEW_CAPS_URL, type FetchFn } from "../src/mapsources.js";
 import { Store, type MapWidget, type WeatherWidget } from "../src/state.js";
 import {
+  createGridFeed,
   GRID_MIN_INTERVAL_MS,
   MAP_ID,
   startWeather,
@@ -312,6 +313,7 @@ test("fixture mode: zero fetch calls, ready gives complete widgets, deterministi
       [
         ["weather", "Weather", 1, 1, ["weather"]],
         ["map", "Weather map", 1, 1, ["map"]],
+        ["radar", "Radar", 1, 1, []], // the radar widget comes from radarsource.ts
       ],
     );
   }
@@ -329,4 +331,26 @@ test("off mode: no pages, no widgets, mapImage is off", async () => {
   assert.equal(store.hasWidget(WEATHER_ID), false);
   assert.equal(store.hasWidget(MAP_ID), false);
   assert.equal(store.getVersion(), 1);
+});
+
+test("live: the map uses the shared grid feed and does not fetch the grid again within 15 minutes", async (t) => {
+  const cfg = cfgFor({ WEATHER_SOURCE: "live" });
+  const store = new Store({ title: "T", initialVersion: 1, pages: weatherPages(cfg) });
+  const src = fakeSources();
+  const c = clock();
+  const grid = createGridFeed(cfg, { fetch: src.fetch, now: c.now });
+  await grid.refresh(); // e.g. the radar got there first
+  assert.ok(grid.cache.data);
+  const gridCalls = () => src.calls.filter((u) => u.startsWith("https://api.open-meteo.com/") && !u.includes("hourly=")).length;
+  assert.equal(gridCalls(), 1);
+  const ws = startWeather(store, cfg, { fetch: src.fetch, now: c.now, grid });
+  t.after(ws.stop);
+  await ws.ready;
+  assert.equal(ws.grid, grid);
+  assert.equal(gridCalls(), 1);
+  assert.equal((store.getWidget(MAP_ID) as MapWidget).status, "ok");
+  // two callers at once share one request
+  c.advance(GRID_MIN_INTERVAL_MS);
+  await Promise.all([grid.refresh(), ws.refreshMap()]);
+  assert.equal(gridCalls(), 2);
 });

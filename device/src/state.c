@@ -223,12 +223,49 @@ static void parse_weather(widget_t *d, const cJSON *w)
     d->now = (now >= 0 && now < pts) ? now : -1;
 }
 
+/* A map path (src, replaySrc): starts with '/' and fits in dst[n], else
+ * dst stays "" (ignored, never cut: a cut URL would be wrong). */
+static void copy_path(char *dst, size_t n, const char *src)
+{
+    if (src && src[0] == '/' && strlen(src) < n)
+        memcpy(dst, src, strlen(src) + 1);
+}
+
+/* replayFrameMs/replayHoldMs: an integer JSON number clamped to lo..hi;
+ * missing, not a number or not an integer gives dflt; so does 0 when
+ * zero_dflt (replayFrameMs). */
+static int ms_of(const cJSON *it, int lo, int hi, int dflt, int zero_dflt)
+{
+    if (!cJSON_IsNumber(it))
+        return dflt;
+    double d = it->valuedouble;
+    if (d != d)
+        return dflt;
+    if (d >= 1e9)                    /* huge (or inf): checked before the cast */
+        return hi;
+    if (d <= -1e9)
+        return lo;
+    if (d != (double)(long long)d)   /* a fraction */
+        return dflt;
+    if (d == 0 && zero_dflt)
+        return dflt;
+    if (d < lo)
+        return lo;
+    if (d > hi)
+        return hi;
+    return (int)d;
+}
+
 static void parse_map(widget_t *d, const cJSON *w)
 {
-    const char *src = get_str(w, "src");
-    /* a longer src is ignored, never cut: a cut URL would be wrong */
-    if (src && src[0] == '/' && strlen(src) < sizeof d->src)
-        memcpy(d->src, src, strlen(src) + 1);
+    copy_path(d->src, sizeof d->src, get_str(w, "src"));
+    copy_path(d->replay_src, sizeof d->replay_src, get_str(w, "replaySrc"));
+    d->replay_frame_ms = ms_of(cJSON_GetObjectItemCaseSensitive(w, "replayFrameMs"),
+                               PBM_REPLAY_FRAME_MS_MIN, PBM_REPLAY_FRAME_MS_MAX,
+                               PBM_REPLAY_FRAME_MS_DEFAULT, 1);
+    d->replay_hold_ms = ms_of(cJSON_GetObjectItemCaseSensitive(w, "replayHoldMs"),
+                              PBM_REPLAY_HOLD_MS_MIN, PBM_REPLAY_HOLD_MS_MAX,
+                              PBM_REPLAY_HOLD_MS_DEFAULT, 0);
     /* cut to MAX+1, not MAX, so img_dims_ok rejects a too large size */
     d->img_w = int_of(cJSON_GetObjectItemCaseSensitive(w, "width"), 0, PBM_IMG_MAX_SIDE + 1, 0);
     d->img_h = int_of(cJSON_GetObjectItemCaseSensitive(w, "height"), 0, PBM_IMG_MAX_SIDE + 1, 0);

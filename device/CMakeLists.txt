@@ -36,6 +36,7 @@ pbm_existing(CORE_SOURCES
   ${SRC}/log.c
   ${SRC}/state.c
   ${SRC}/image.c
+  ${SRC}/replay.c
   ${SRC}/shared.c
   ${SRC}/uipolicy.c
   ${SRC}/net.c

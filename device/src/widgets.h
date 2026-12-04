@@ -4,6 +4,7 @@
 
 #include "image.h"
 #include "layout.h"
+#include "replay.h"
 #include "state.h"
 
 #define WIDGET_SHADOW 3   /* px of LGRAY drawn right of and below a cell, inside LAYOUT_GAP */
@@ -25,6 +26,22 @@ unsigned widgets_image_gen(void);
  * cached image: the screen looks the same until the new image is taken
  * (widgets_image_gen then moves), so ui.c does not redraw for it. */
 int widgets_map_same_look(const widget_t *a, const widget_t *b);
+
+/* 1 when w is drawn as the cached image (the img_main map of the image's
+ * size it belongs to); NULL gives 0. */
+int widgets_map_shows_image(const widget_t *w);
+
+/* Replay (protocol.md *Replay* under `map`). Unpack frame i of r, draw it
+ * into the buffer at the top-left of `at` (cut to it) and return 1 with
+ * the screen box of the pixels that changed since the frame drawn before
+ * (for the first frame after widgets_replay_end: since the cached still
+ * image when it has the same size, else the whole frame) in dx/dy/dw/dh;
+ * 0 when nothing changed or nothing could be drawn. Does not push. */
+int widgets_replay_draw(const pbm_replay *r, int i, rect at, int *dx, int *dy, int *dw, int *dh);
+/* Free the replay buffers; the next widgets_replay_draw starts afresh. */
+void widgets_replay_end(void);
+/* Bump widgets_image_gen so the next ui_render redraws the shown map. */
+void widgets_touch_image(void);
 
 /* Draw w into r: shadow, frame, badge, title, description, then the body by
  * kind (tile, line, bar, donut, weather, map message, placeholder). The map

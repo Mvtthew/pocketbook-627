@@ -16,8 +16,11 @@ import {
   NONE,
   PATTERN,
   patternInk,
+  isSnowPink,
+  RADAR_ECHO_MIN_ALPHA,
+  RADAR_PALETTE,
   RADAR_RAIN,
-  RADAR_SNOW,
+  RADAR_SNOW_SEEN,
   RAIN,
   snowFallback,
   SNOW,
@@ -26,10 +29,14 @@ import {
 } from "../src/mapcompose.js";
 import { fitBbox, LEGEND_HEIGHT, toPx } from "../src/mapgeo.js";
 import {
+  cloudSlotFor,
   EUMETVIEW_CAPS_URL,
   fetchClouds,
   fetchGrid,
   fetchRadar,
+  fetchRadarFrame,
+  fetchRadarIndex,
+  RADAR_TILE_OPTS,
   type FetchFn,
   type GridData,
   gridUrl,
@@ -78,17 +85,44 @@ test("each radar palette colour maps to its class", () => {
     const dbz = RADAR_RAIN.from + i;
     assert.equal(rain[i], dbz < 15 ? NONE : dbz < 35 ? RAIN : HEAVY, `rain ${dbz} dBZ`);
   });
-  const snow = classifyRadar(rgbaOf(RADAR_SNOW.colors));
-  RADAR_SNOW.colors.forEach((_, i) => {
-    const dbz = RADAR_SNOW.from + i;
-    assert.equal(snow[i], dbz < 10 ? NONE : SNOW, `snow ${dbz} dBZ`);
-  });
+});
+
+test("snow pink seen on real tiles is snow, by hue, down to the rain echo alpha", () => {
+  assert.equal(RADAR_ECHO_MIN_ALPHA, 0xbf); // just above the 14 dBZ rain entry (alpha 0xbe)
+  // The exact RGBA values seen on RainViewer tiles (scheme 2, 0_1) at -0.3 °C, 2026-12-04.
+  const seen = [
+    [255, 192, 211, 216],
+    [255, 189, 209, 229],
+    [255, 207, 221, 165],
+    [255, 163, 191, 255],
+  ];
+  assert.deepEqual([...classifyRadar(Uint8Array.from(seen.flat()))], [SNOW, SNOW, NONE, SNOW]);
+  assert.deepEqual([...classifyRadar(rgbaOf(RADAR_SNOW_SEEN))], [NONE, SNOW, SNOW, SNOW]);
+  for (const [r, g, b] of seen) {
+    assert.ok(isSnowPink(r!, g!, b!), `${r},${g},${b}`);
+    // pink is snow from RADAR_ECHO_MIN_ALPHA up, none below
+    assert.deepEqual([...classifyRadar(Uint8Array.from([r!, g!, b!, RADAR_ECHO_MIN_ALPHA, r!, g!, b!, RADAR_ECHO_MIN_ALPHA - 1]))], [SNOW, NONE]);
+  }
+  // Without alpha (3 channels) the pink is opaque snow.
+  assert.deepEqual([...classifyRadar(Uint8Array.from([255, 163, 191]), 3)], [SNOW]);
+});
+
+test("no rain palette colour is taken for snow pink, at any alpha", () => {
+  for (const p of RADAR_PALETTE) assert.ok(!isSnowPink(p.r, p.g, p.b), `${p.r},${p.g},${p.b}`);
+  // The opaque magentas (55..64 dBZ) stay heavy rain; the yellows/reds too; white is heavy rain (65..74 dBZ).
+  const heavy = RADAR_RAIN.colors.slice(35 - RADAR_RAIN.from);
+  assert.ok(classifyRadar(rgbaOf(heavy)).every((c) => c === HEAVY));
+  // Faded rain colours keep the class they had by nearest match.
+  assert.deepEqual([...classifyRadar(rgbaOf(["00a3e0a0", "ffaaffa0", "ffee00a0", "63615914"]))], [RAIN, HEAVY, HEAVY, NONE]);
+  // Other hues are not pink: cyan, blue, yellow, gray, white, magenta with blue = red.
+  for (const [r, g, b] of [[136, 221, 238], [0, 66, 255], [255, 238, 0], [200, 200, 200], [255, 255, 255], [255, 78, 255], [193, 0, 0]])
+    assert.ok(!isSnowPink(r!, g!, b!), `${r},${g},${b}`);
 });
 
 test("alpha 0 is none whatever the colour; near colours match", () => {
-  assert.deepEqual([...classifyRadar(rgbaOf(["00000000", "ffee0000", "bfffff00"]))], [NONE, NONE, NONE]);
-  // Off by a few units from a rain / heavy / snow entry.
-  assert.deepEqual([...classifyRadar(rgbaOf(["02a1e2ff", "fdec02ff", "a3e3fdff"]))], [RAIN, HEAVY, SNOW]);
+  assert.deepEqual([...classifyRadar(rgbaOf(["00000000", "ffee0000", "ffa3bf00"]))], [NONE, NONE, NONE]);
+  // Off by a few units from a rain / heavy entry / a seen snow pink.
+  assert.deepEqual([...classifyRadar(rgbaOf(["02a1e2ff", "fdec02ff", "fda5c0fc"]))], [RAIN, HEAVY, SNOW]);
 });
 
 test("the synthetic radar tiles hold rain, heavy rain, snow and a faint rim that is none", async () => {
@@ -105,12 +139,12 @@ test("the synthetic radar tiles hold rain, heavy rain, snow and a faint rim that
     const n = [0, 0, 0, 0];
     for (const c of classifyRadar(data)) n[c]++;
     assert.deepEqual(n, counts, `classes of ${xy}`);
-    // the semi-transparent rim exists and is all none
+    // the faint rim (alpha below the echo threshold) exists and is all none
     let faint = 0;
     const cls = classifyRadar(data);
     for (let i = 0; i < cls.length; i++) {
       const a = data[i * 4 + 3];
-      if (a > 0 && a < 255) {
+      if (a > 0 && a < RADAR_ECHO_MIN_ALPHA) {
         faint++;
         assert.equal(cls[i], NONE, `${xy} faint pixel ${i}`);
       }
@@ -388,6 +422,47 @@ test("fetchRadar fails on an index without frames, and on a tile error", async (
   );
 });
 
+test("fetchRadarIndex: all past frames oldest first; fetchRadarFrame builds the same tile URLs", async () => {
+  const seen: string[] = [];
+  // the index given newest first comes back oldest first
+  const idx = JSON.parse(fixture("rainviewer-index.json").toString("utf8")) as { radar: { past: unknown[] } };
+  idx.radar.past.reverse();
+  const r = await fetchRadarIndex(fakeFetch([[(u) => u === INDEX_URL, json(Buffer.from(JSON.stringify(idx)))]], seen));
+  assert.deepEqual(seen, [INDEX_URL]);
+  assert.equal(r.host, "https://tilecache.rainviewer.com");
+  assert.deepEqual(
+    r.frames.map((f) => [f.time.toISOString(), f.path]),
+    [
+      ["2026-12-04T08:50:00.000Z", "/v2/radar/synthetic001"],
+      ["2026-12-04T09:00:00.000Z", "/v2/radar/synthetic002"],
+      ["2026-12-04T09:10:00.000Z", "/v2/radar/synthetic003"],
+      ["2026-12-04T09:20:00.000Z", "/v2/radar/synthetic004"],
+    ],
+  );
+  assert.equal(RADAR_TILE_OPTS, "0_1");
+  const tiles: string[] = [];
+  const routes: [(u: string) => boolean, () => Response][] = [];
+  for (const [x, y] of [[71, 42], [72, 42], [71, 43], [72, 43]]) routes.push([(u) => u === TILE(x, y), png(fixture(`radar-7-${x}-${y}.png`))]);
+  const img = await fetchRadarFrame(r.host, r.frames[3]!.path, FITTED, W, MH, fakeFetch(routes, tiles));
+  assert.deepEqual(tiles, [TILE(71, 42), TILE(72, 42), TILE(71, 43), TILE(72, 43)]);
+  assert.deepEqual([img.width, img.height, img.rgba.length], [W, MH, W * MH * 4]);
+  // an index whose entries are all unusable has no frame
+  const bad = Buffer.from(JSON.stringify({ host: "https://x", radar: { past: [{ time: "x", path: "/p" }, { time: 1 }] } }));
+  await assert.rejects(fetchRadarIndex(fakeFetch([[(u) => u === INDEX_URL, json(bad)]])), /no radar frame/);
+});
+
+test("cloudSlotFor floors to 15 min and is capped at the latest slot", () => {
+  const latest = "2026-12-04T09:15:00.000Z";
+  assert.equal(cloudSlotFor(new Date("2026-12-04T08:50:00Z"), latest), "2026-12-04T08:45:00.000Z");
+  assert.equal(cloudSlotFor(new Date("2026-12-04T09:00:00Z"), latest), "2026-12-04T09:00:00.000Z");
+  assert.equal(cloudSlotFor(new Date("2026-12-04T09:14:59Z"), latest), "2026-12-04T09:00:00.000Z");
+  assert.equal(cloudSlotFor(new Date("2026-12-04T09:20:00Z"), latest), latest);
+  assert.equal(cloudSlotFor(new Date("2026-12-04T10:40:00Z"), latest), latest);
+  // a latest off the 15-min grid caps at its own slot
+  assert.equal(cloudSlotFor(new Date("2026-12-04T10:40:00Z"), "2026-12-04T09:20:00Z"), latest);
+  assert.equal(cloudSlotFor(new Date("2026-12-04T10:40:00Z"), "garbage"), "2026-12-04T10:30:00.000Z");
+});
+
 const xmlReply = (body: string | Buffer) => () =>
   new Response(typeof body === "string" ? body : new Uint8Array(body), { headers: { "content-type": "text/xml" } });
 
@@ -477,6 +552,22 @@ test("fetchClouds without capabilities: no TIME, the fetch time and a warning; a
   );
 });
 
+test("fetchClouds with a slot skips the capabilities and asks GetMap at that slot", async () => {
+  const seen: string[] = [];
+  const r = await fetchClouds(
+    FITTED,
+    W,
+    MH,
+    fakeFetch([[(u) => u.startsWith("https://view.eumetsat.int/geoserver/wms?"), png(fixture("clouds-clm.png"))]], seen),
+    () => new Date(0),
+    "2026-12-04T08:45:00.000Z",
+  );
+  assert.equal(seen.length, 1);
+  assert.equal(new URL(seen[0]).searchParams.get("time"), "2026-12-04T08:45:00.000Z");
+  assert.equal(r.time.toISOString(), "2026-12-04T08:45:00.000Z");
+  assert.equal(r.warning, undefined);
+});
+
 test("a non-ok answer has its body cancelled before the error", async () => {
   let cancelled = false;
   const body = new ReadableStream({ cancel: () => { cancelled = true; } });
@@ -498,6 +589,23 @@ test("fetchGrid: 42 points in request order and the model time", async () => {
   assert.equal(r.data.cells[0].temperature, -0.4);
   assert.equal(r.time.toISOString(), "2026-12-04T09:30:00.000Z"); // 10:30 local, UTC+1
   assert.throws(() => parseGrid([], BBOX), /42 locations/);
+});
+
+test("the grid asks for wind in m/s and parseGrid reads it (and rejects a missing one)", () => {
+  const q = new URL(gridUrl(BBOX)).searchParams;
+  assert.deepEqual(q.get("current")!.split(","), [
+    "temperature_2m", "precipitation", "rain", "snowfall", "cloud_cover", "wind_speed_10m", "wind_direction_10m",
+  ]);
+  assert.equal(q.get("wind_speed_unit"), "ms");
+  const body = JSON.parse(fixture("open-meteo-grid.json").toString("utf8")) as { current: Record<string, unknown> }[];
+  const g = parseGrid(body, BBOX).data;
+  assert.deepEqual([g.cells[0].windSpeed, g.cells[0].windDir], [3.5, 245]); // synthetic wind, see fixtures/README.md
+  for (const c of g.cells) assert.ok(c.windSpeed > 0 && c.windDir >= 0 && c.windDir < 360);
+  delete body[5].current.wind_direction_10m;
+  assert.throws(() => parseGrid(body, BBOX), /wind_direction_10m is not a number/);
+  body[5].current.wind_direction_10m = 270;
+  body[6].current.wind_speed_10m = null;
+  assert.throws(() => parseGrid(body, BBOX), /wind_speed_10m is not a number/);
 });
 
 test("LayerCache keeps the last good data on failure", async () => {

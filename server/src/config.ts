@@ -1,4 +1,5 @@
 import { LEGEND_HEIGHT } from "./mapgeo.js";
+import { RADAR_LEGEND_HEIGHT } from "./radarcompose.js";
 import { LIMITS, type PageSpec } from "./state.js";
 
 export const WEATHER_SOURCE_MODES = ["live", "fixture", "off"] as const;
@@ -15,7 +16,11 @@ export const MAP_MAX_SIDE = 1024;
 export const MAP_MAX_BYTES = 786432;
 /** Smallest map area above the legend. */
 export const MAP_MIN_AREA_HEIGHT = 200;
-export const MAP_MIN_HEIGHT = LEGEND_HEIGHT + MAP_MIN_AREA_HEIGHT;
+/** The radar page uses the map size with its taller legend, so the radar legend decides the minimum. */
+const TALLEST_LEGEND = Math.max(LEGEND_HEIGHT, RADAR_LEGEND_HEIGHT);
+export const MAP_MIN_HEIGHT = TALLEST_LEGEND + MAP_MIN_AREA_HEIGHT;
+/** RainViewer's free tier keeps 2 h of past frames. */
+export const RADAR_HISTORY_MAX_MIN = 120;
 /** Latitude limit of Web Mercator, which the map tiles use. */
 const MERCATOR_MAX_LAT = 85.0511;
 
@@ -39,11 +44,18 @@ export interface Config {
   weatherTz: string;
   weatherRefreshSec: number;
   mapRefreshSec: number;
-  /** Map image size in pixels: each 1-1024, height >= 304, width × height <= 786432. */
+  /** Map (and radar) image size in pixels: each 1-1024, height >= 330, width × height <= 786432. */
   mapWidth: number;
   mapHeight: number;
   mapBbox: BBox;
   mapClouds: MapCloudsMode;
+  /** Seconds between checks of the RainViewer index (and the cloud slots) for the radar page. */
+  radarPollSec: number;
+  /** Minutes of radar history in the replay (20-120). */
+  radarHistoryMin: number;
+  /** `replayFrameMs` / `replayHoldMs` of the radar widget. */
+  radarReplayFrameMs: number;
+  radarReplayHoldMs: number;
 }
 
 function intFromEnv(env: NodeJS.ProcessEnv, name: string, fallback: number, min: number, max = Infinity): number {
@@ -136,7 +148,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const mapHeight = intFromEnv(env, "MAP_HEIGHT", 864, 1, MAP_MAX_SIDE);
   if (mapHeight < MAP_MIN_HEIGHT) {
     throw new Error(
-      `MAP_HEIGHT must be >= ${MAP_MIN_HEIGHT} (the ${LEGEND_HEIGHT} px legend plus at least ${MAP_MIN_AREA_HEIGHT} px of map), got ${mapHeight}`,
+      `MAP_HEIGHT must be >= ${MAP_MIN_HEIGHT} (the ${TALLEST_LEGEND} px radar legend plus at least ${MAP_MIN_AREA_HEIGHT} px of map), got ${mapHeight}`,
     );
   }
   if (mapWidth * mapHeight > MAP_MAX_BYTES) {
@@ -160,5 +172,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     mapHeight,
     mapBbox: bboxFromEnv(env, "MAP_BBOX", [21.1, 49.0, 23.6, 50.85]),
     mapClouds: enumFromEnv(env, "MAP_CLOUDS", MAP_CLOUDS_MODES, "eumetsat"),
+    radarPollSec: intFromEnv(env, "RADAR_POLL_SEC", 300, 30),
+    radarHistoryMin: intFromEnv(env, "RADAR_HISTORY_MIN", 120, 20, RADAR_HISTORY_MAX_MIN),
+    // the device clamps these to 250-5000 and 0-10000 (docs/protocol.md); refuse what it would change
+    radarReplayFrameMs: intFromEnv(env, "RADAR_REPLAY_FRAME_MS", 1000, 250, 5000),
+    radarReplayHoldMs: intFromEnv(env, "RADAR_REPLAY_HOLD_MS", 2000, 0, 10000),
   };
 }

@@ -6,6 +6,7 @@
 #include <time.h>
 
 #include "layout.h"
+#include "log.h"
 #include "ui.h"
 #include "uipolicy.h"
 #include "widgets.h"
@@ -36,6 +37,13 @@ static char prev_hdr[800], prev_ftr[64];
 static char prev_bat[16];                    /* battery text on the screen */
 static int prev_bat_pct = -1, prev_bat_chg;
 static unsigned prev_img_gen;                 /* widgets_image_gen() of the last push */
+
+/* replay */
+#define MSG_H      56                            /* message box height */
+#define MSG_SIDE   40                            /* message box inset left/right */
+#define MSG_BOTTOM 48                            /* ... and its gap to the image bottom */
+static rect msg_box;                             /* the message box on the screen */
+static int msg_on;
 
 static ifont *open_font(const char *name, const char *fallback, int size)
 {
@@ -196,6 +204,103 @@ static void header_draw(const header_t *h, int sw)
         DrawTextRect(LAYOUT_MARGIN, 56, lw, 34, h->line2, ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
 
     FillArea(0, HDR_H - 2, sw, 2, BLACK);
+}
+
+/* ---- replay ---------------------------------------------------------- */
+
+int ui_image_rect(const widget_t **w, rect *out)
+{
+    if (first)
+        return 0;
+    for (int i = 0; i < prev_shown; i++)
+        if (prev_w[i].kind == W_MAP && prev_w[i].img_main && widgets_map_shows_image(&prev_w[i])) {
+            if (w)
+                *w = &prev_w[i];
+            if (out)
+                *out = prev_rects[i];
+            return 1;
+        }
+    return 0;
+}
+
+/* The part of cell r the w x h image covers (drawn at its top-left). */
+static rect image_box(rect r, int w, int h)
+{
+    rect b = r;
+    if (w < b.w)
+        b.w = w;
+    if (h < b.h)
+        b.h = h;
+    return b;
+}
+
+void ui_replay_frame(const pbm_replay *r, int i)
+{
+    const widget_t *w;
+    rect at;
+    if (!r || !ui_image_rect(&w, &at))
+        return;
+    int x0 = 0, y0 = 0, bw = 0, bh = 0;
+    int ch = widgets_replay_draw(r, i, at, &x0, &y0, &bw, &bh);
+    int x1 = x0 + bw, y1 = y0 + bh;
+#define BOX_ADD(B) do { \
+        if (!ch) { x0 = (B).x; y0 = (B).y; x1 = (B).x + (B).w; y1 = (B).y + (B).h; ch = 1; } \
+        else { \
+            if ((B).x < x0) x0 = (B).x; \
+            if ((B).y < y0) y0 = (B).y; \
+            if ((B).x + (B).w > x1) x1 = (B).x + (B).w; \
+            if ((B).y + (B).h > y1) y1 = (B).y + (B).h; \
+        } \
+    } while (0)
+    if (msg_on) {
+        BOX_ADD(msg_box);   /* the frame was drawn over it in the buffer */
+        msg_on = 0;
+    }
+    if (i == 0 && w->status != ST_OK) {
+        rect ib = image_box(at, r->w, r->h);
+        BOX_ADD(ib);        /* the badge goes away */
+    }
+#undef BOX_ADD
+    if (!ch) {
+        LOGI("replay: frame %d/%d unchanged, no update", i + 1, r->n);
+        return;
+    }
+    double t = mono_now();
+    PartialUpdate(x0, y0, x1 - x0, y1 - y0);
+    LOGI("replay: frame %d/%d box %d,%d %dx%d, PartialUpdate %.0f ms", i + 1, r->n, x0, y0,
+         x1 - x0, y1 - y0, (mono_now() - t) * 1000.0);
+}
+
+void ui_replay_message(const char *msg)
+{
+    const widget_t *w;
+    rect r;
+    if (!msg || !ui_image_rect(&w, &r))
+        return;
+    rect ib = image_box(r, w->img_w, w->img_h);
+    rect b;
+    b.w = ib.w - 2 * MSG_SIDE;
+    if (b.w < 120)
+        b.w = ib.w;
+    b.h = MSG_H < ib.h ? MSG_H : ib.h;
+    b.x = ib.x + (ib.w - b.w) / 2;
+    b.y = ib.y + ib.h - b.h - MSG_BOTTOM;
+    if (b.y < ib.y)
+        b.y = ib.y;
+    FillArea(b.x, b.y, b.w, b.h, WHITE);
+    DrawRect(b.x, b.y, b.w, b.h, BLACK);
+    DrawRect(b.x + 1, b.y + 1, b.w - 2, b.h - 2, BLACK);
+    if (use_font(f_title, BLACK))
+        DrawTextRect(b.x + 12, b.y, b.w - 24, b.h, msg, ALIGN_CENTER | VALIGN_MIDDLE | DOTS);
+    PartialUpdate(b.x, b.y, b.w, b.h);
+    msg_box = b;
+    msg_on = 1;
+    LOGI("replay: message '%s'", msg);
+}
+
+void ui_replay_reset(void)
+{
+    msg_on = 0;
 }
 
 /* ---- frame ----------------------------------------------------------- */

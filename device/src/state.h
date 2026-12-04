@@ -14,6 +14,12 @@
 #define PBM_MAX_FACTS     6    /* weather: the first 6 facts with a label are kept */
 #define PBM_IMG_MAX_SIDE  1024 /* map: width, height 1..1024 */
 #define PBM_IMG_MAX_BYTES 786432 /* map: width * height at most this */
+#define PBM_REPLAY_FRAME_MS_DEFAULT 1000 /* map replayFrameMs: missing/0/not an integer */
+#define PBM_REPLAY_FRAME_MS_MIN     250
+#define PBM_REPLAY_FRAME_MS_MAX     5000
+#define PBM_REPLAY_HOLD_MS_DEFAULT  2000 /* map replayHoldMs: missing/not an integer */
+#define PBM_REPLAY_HOLD_MS_MIN      0
+#define PBM_REPLAY_HOLD_MS_MAX      10000
 
 typedef enum { ST_UNKNOWN, ST_OK, ST_WARN, ST_ERROR } tile_status;
 typedef enum { W_OTHER, W_TILE, W_LINE, W_BAR, W_DONUT, W_WEATHER, W_MAP } widget_kind;
@@ -62,6 +68,9 @@ typedef struct {
     int img_w, img_h;                /* 0..PBM_IMG_MAX_SIDE+1; 0 = missing, MAX+1 = too large */
     int img_main;                    /* 1 on the widget state_find_image_on_page returns for its page */
     char img_owner[130];             /* img_main only: "<page id>/<widget id>", else "" */
+    char replay_src[256];            /* replaySrc: "/..." or "" (same rule as src) */
+    int replay_frame_ms;             /* map: replayFrameMs, 250..5000 (default 1000); 0 on other kinds */
+    int replay_hold_ms;              /* map: replayHoldMs, 0..10000 (default 2000); 0 on other kinds */
 } widget_t;
 
 typedef struct {

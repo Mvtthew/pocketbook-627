@@ -62,7 +62,7 @@ The server sends only `pages`; it no longer sends the v1 `tiles` array (see
 | `title` | string | May be empty; the header then shows the dashboard `title`. |
 | `cols` | integer, optional | Grid columns, 1–4. Missing or 0 = auto: 2, or 3 when the page has more than 12 widgets. Values above 4 count as 4. |
 | `rows` | integer, optional | Grid rows, 1–6. Missing or 0 = auto: the rows the widgets use, at least 3, at most 6. Values above 6 count as 6. |
-| `refreshSec` | integer, optional | How often the device polls while this page is shown, in seconds, 10–86400. Missing, 0, negative or not a number = no hint: the device uses its default (see *Polling*). The demo server sends overview 60, trends 300, weather 900, map 900; `PAGE_REFRESH_SEC` overrides them. |
+| `refreshSec` | integer, optional | How often the device polls while this page is shown, in seconds, 10–86400. Missing, 0, negative or not a number = no hint: the device uses its default (see *Polling*). The demo server sends overview 60, trends 300, weather 900, map 900, radar 300; `PAGE_REFRESH_SEC` overrides them. |
 | `widgets` | array | Widgets in display order. May be empty. A device stores 32 per page and shows at most `cols`×`rows` (at most 24); the rest are counted in the footer's "+N more". |
 
 ### Common widget fields
@@ -78,7 +78,7 @@ The server sends only `pages`; it no longer sends the v1 `tiles` array (see
 | `detail` | string, optional | Short bottom line. **Omitted** when empty. |
 | `updatedAt` | string | Last time this widget's content changed. |
 
-The server writes widget keys in this order, leaving out absent ones: `type`, `id`, `title`, `w`, `h`, `value`, `unit`, `description`, `series`, `labels`, `segments`, `min`, `max`, `legend`, `icon`, `night`, `condition`, `facts`, `marks`, `now`, `src`, `width`, `height`, `status`, `detail`, `updatedAt`. Devices
+The server writes widget keys in this order, leaving out absent ones: `type`, `id`, `title`, `w`, `h`, `value`, `unit`, `description`, `series`, `labels`, `segments`, `min`, `max`, `legend`, `icon`, `night`, `condition`, `facts`, `marks`, `now`, `src`, `width`, `height`, `replaySrc`, `replayFrameMs`, `replayHoldMs`, `status`, `detail`, `updatedAt`. Devices
 must not rely on the order.
 
 Devices must ignore fields they do not know, so the server can add fields
@@ -176,13 +176,22 @@ device. Meant to fill a page (`cols` 1, `rows` 1).
 |---|---|---|
 | `src` | string | Path of the image on the same server, starting with `/`, e.g. `"/api/map.gray?v=3f9a1c2b7d004e11"`. ASCII, at most 255 bytes. A longer `src`, or one that does not start with `/`, counts as missing. It changes when the pixels change, and only then. Missing or empty: there is no image yet. |
 | `width`, `height` | integer | Image size in pixels. The image body is exactly `width` × `height` bytes (see `GET /api/map.gray`). Each 1-1024, and `width` × `height` at most 786432. |
+| `replaySrc` | string, optional | Path of a replay strip on the same server (a set of past frames of this map, see `GET /api/radar/replay.gray`), e.g. `"/api/radar/replay.gray?v=8c41e0a9d27b3f56"`. Same rules as `src`: starts with `/`, ASCII, at most 255 bytes; otherwise it counts as missing (ignored, not cut). The server sends it only while it has at least 2 frames. It changes when the strip's bytes change, and only then. Missing or empty: no replay. A device that does not know it just shows the still image. |
+| `replayFrameMs` | integer, optional | How long each replay frame is shown, in ms. Missing, 0 or not an integer: 1000. The device clamps it to 250–5000. Only meaningful with `replaySrc`. The server sets it from `RADAR_REPLAY_FRAME_MS` (default 1000). |
+| `replayHoldMs` | integer, optional | How long the last replay frame is held before the full refresh, in ms. Missing or not an integer: 2000. The device clamps it to 0–10000. The server sets it from `RADAR_REPLAY_HOLD_MS` (default 2000). |
 
 - **Downloads.** The device downloads `<server_url><src>` when `src` changes, and only then, and only **while the map page is shown** (see *One image*). A changed `version` with the same `src` does not download the image again. While the new image downloads, the device keeps drawing the image it has, if the size is the same.
 - **Drawing.** The device draws the image with its top-left corner at the widget's top-left corner, cut to the widget rectangle. Any part of the rectangle the image does not cover is white. Over a shown image it draws no frame, title or shadow: the image carries its own title, legend, data time and attribution. When `status` is not `ok`, it draws the status badge (as on other widgets) in the top-right corner of the image.
 - **No image.** Before the first image has downloaded, or when there is none, the device draws the normal frame and `title` with a short message in the body: "loading map", or the download error.
 - **Size.** On the PB627 a single widget on a page with `cols` 1, `rows` 1 is 734 × 864 px: 758 − 2×12 wide, and 1024 − 100 (header) − 36 (footer) − 2×12 high. The demo server renders to exactly that size.
-- **One image, shown page only.** The device downloads only one image: that of the first `map` widget **on the shown page**, in widget order, that has a valid `src` and size. Other `map` widgets are drawn as in the *No image* case. While no page with a map is shown, nothing is downloaded, even if `src` changes. On a switch to the map page, the device downloads at once if `src` differs from the image it holds; until then it draws the image it has, but only on the widget it was downloaded for (same page and widget `id`) or on a map with the same `src`. A map on another page shows *loading map* until its own image arrives. Leaving the map page keeps the image in memory, and a download error and its retry delay too.
+- **One image, shown page only.** The device downloads only one image: that of the first `map` widget **on the shown page**, in widget order, that has a valid `src` and size. Other `map` widgets are drawn as in the *No image* case. While no page with a map is shown, nothing is downloaded, even if `src` changes. On a switch to the map page, the device downloads at once if `src` differs from the image it holds; until then it draws the image it has, but only on the widget it was downloaded for (same page and widget `id`) or on a map with the same `src`. A map on another page shows *loading map* until its own image arrives. Leaving the map page keeps the image in memory, and a download error and its retry delay too. This holds for every page with a `map` widget, the `radar` page included: since only one image is held, going from the map page to the radar page and back downloads each image again when its `src` differs from the one held.
 - **Grays.** The server sends only the 16 grays `n` × 17 (n = 0-15); the device draws every byte as it is.
+- **Replay.** Only for the map the device downloads for the shown page (the one in *One image*), and only when it has a `replaySrc`:
+  - **Start.** A tap below the header on that page starts a replay. Nothing else starts one: the device never downloads a strip by itself.
+  - **Download.** The device downloads `<server_url><replaySrc>` only then, only while that page is shown, and only when `replaySrc` differs from the strip it holds (it keeps the last strip, so a second tap with the same `replaySrc` plays at once). Leaving the page aborts the download. There is no automatic retry: the user taps again. While the strip downloads, the device shows "Loading replay" over the image.
+  - **Errors.** A failed or rejected download (see the device rules of `GET /api/radar/replay.gray`), or one that takes longer than about 45 s, shows "Replay failed: <reason>" for about 3 s; then the still image returns.
+  - **Playback.** The frames are shown oldest first, each for `replayFrameMs` (default 1000 ms), each drawn at the widget's top-left corner and pushed with a gray partial update over the area that changed. The last frame is held for `replayHoldMs` (default 2000 ms), then a full refresh returns to the still image. Each frame carries its own time label and progress marks, drawn by the server; the device adds no text.
+  - **Stop.** A tap during the replay stops it and returns to the still image with a full refresh. A page key stops it and then turns the page as usual. State updates that arrive during a replay are drawn when it ends.
 
 ### Grays, legend and numbers
 
@@ -219,6 +228,10 @@ with "unsupported: <type>". Names kept for later: `number`, `text`, `gauge`,
 | Weather points, `labels`, `marks` | 24 (the first ones); only the first series |
 | Map images | 1 at a time (the first `map` widget with a valid `src` on the shown page) |
 | Map image size | `width`, `height` 1-1024, `width` × `height` <= 786432 bytes (768 KiB); a wrong-sized or larger image is not drawn |
+| Replay frames | 2–24 per strip (`X-Frame-Count`) |
+| Replay frame size | the widget's `width` × `height`, `ceil(width × height / 2)` bytes packed |
+| Replay body | at most 24 × 393216 = 9437184 bytes (9 MiB) after decoding |
+| Replay strips | 1 held at a time (the last one downloaded) |
 
 Strings are kept up to a number of bytes (UTF-8, after `\u` escapes are
 decoded); longer ones are cut at a UTF-8 character boundary:
@@ -237,7 +250,7 @@ decoded); longer ones are cut at a UTF-8 character boundary:
 | weather `condition` | 63 |
 | fact `label`, fact `value` | 31 |
 | weather `marks` | 15 |
-| map `src` | 255 (a longer one is ignored, not cut) |
+| map `src`, `replaySrc` | 255 (a longer one is ignored, not cut) |
 
 The demo server keeps at most 8 pages and 32 widgets per page and cuts
 series, points, bars and segments to these limits (and `w` to 1–4, `h` to
@@ -245,9 +258,9 @@ series, points, bars and segments to these limits (and `w` to 1–4, `h` to
 256 KiB. It does not cut strings: `POST` accepts up to 200 characters per
 string (see below), and the device cuts them to the lengths above. For `weather` widgets it keeps one series of the first 24 values, the first 24 `labels` and `marks`, and the first 6 `facts`.
 
-## Weather and map pages (demo server)
+## Weather, map and radar pages (demo server)
 
-Unless the server runs with `WEATHER_SOURCE=off`, it adds two pages after
+Unless the server runs with `WEATHER_SOURCE=off`, it adds three pages after
 the demo pages:
 
 - `weather` (title "Weather", `cols` 1, `rows` 1) with the widget `weather`
@@ -257,24 +270,39 @@ the demo pages:
 - `map` (title "Weather map", `cols` 1, `rows` 1) with the widget `map`
   (type `map`): Podkarpackie with clouds, rain and snow, the voivodeship
   outline and city names, rebuilt every `MAP_REFRESH_SEC` (default 600 s).
+- `radar` (title "Radar", `cols` 1, `rows` 1, `refreshSec` 300) with the
+  widget `radar` (type `map`, with `replaySrc`): the same area, size and
+  cloud source as the map, with clouds, rain, heavy rain and snow, wind
+  streamlines (speeds in km/h) and a legend for precipitation, wind and
+  times. Its still image is `GET /api/radar.gray`; its replay strip,
+  `GET /api/radar/replay.gray`, holds the frames of the last
+  `RADAR_HISTORY_MIN` minutes (default 120, range 20–120; the free radar source keeps only 2 h) at the radar
+  source's 10-minute steps, oldest first. Every frame uses the current wind;
+  only clouds, precipitation and the time label change between frames. The
+  server checks the radar source every `RADAR_POLL_SEC` (default 300 s,
+  minimum 30) and fetches data only for new frames. The wind comes from the
+  same Open-Meteo grid as the map (fetched at most every 15 minutes, shared).
 
-Status of both widgets:
+Status of all three widgets:
 
 - `unknown`: no data yet.
 - `ok`: the last refresh worked.
 - `warn`: a refresh failed and older data is shown; `detail` says since when.
 - `error`: no good data for 60 minutes.
 
-On the map, each layer keeps its last good data when its source fails, and
-the image shows each layer's own time.
+On the map and the radar, each layer (radar, clouds, grid) keeps its last
+good data when its source fails, and the image shows each layer's own time.
 
-Credits: `detail` of `weather` names Open-Meteo.com (CC BY 4.0). The map image
-credits RainViewer, EUMETSAT, Open-Meteo.com, and GUGiK data via polska-geojson
-(MIT).
+Credits: `detail` of `weather` names Open-Meteo.com (CC BY 4.0). The map and
+radar images credit RainViewer, © EUMETSAT, Open-Meteo.com, and GUGiK data via
+polska-geojson (MIT).
 
-`WEATHER_SOURCE=fixture` (used by the tests) serves fixed data and a fixed
-image with no outbound requests. Both widgets are complete before the server
-starts listening, and they do not change afterwards.
+`WEATHER_SOURCE=fixture` (used by the tests) serves fixed data and fixed
+images with no outbound requests. The radar has 4 frames (the times of the
+fixture RainViewer index) with synthetic precipitation that moves from frame
+to frame, and the wind of the fixture grid, so `replaySrc` is present. All
+three widgets are complete before the server starts listening, and they do
+not change afterwards.
 
 ## v1 (`tiles`)
 
@@ -392,6 +420,55 @@ Device rules:
 - After an error, retry after 5 s, doubling up to 60 s, while `src` stays the same; try at once when `src` changes.
 - The download runs beside the state polling, on its own connection, and only while the map page is shown.
 
+## `GET /api/radar.gray`
+
+The current still image of the `radar` widget: the newest frame, without the
+replay's time label and progress marks. Everything is as for
+`GET /api/map.gray` (body, headers, `304`, `HEAD`, `404` when the server runs
+without the weather pages, `405`, device rules), except that before the first
+image is built the answer is `503 {"error":"radar not ready"}` with
+`Retry-After: 30`.
+
+## `GET /api/radar/replay.gray`
+
+The current replay strip of the `radar` widget. As with the still image, the
+query (`?v=...`) is ignored and the answer is always the **current** strip.
+
+`200`: the body holds `X-Frame-Count` frames, oldest first, back to back.
+Each frame is `ceil(width × height / 2)` bytes: the pixels in the same order
+as `GET /api/map.gray` (rows top to bottom, each left to right), two per
+byte, **high nibble first**. The gray of a pixel is nibble × 17 (0 = black,
+15 → 255 = white). When `width × height` is odd, the low nibble of a frame's
+last byte is 0 and is not a pixel. There is no header and no padding between
+frames. Each frame carries its own time label (e.g. "08:30" and "-1:50") and
+progress marks. Headers:
+
+- `Content-Type: application/octet-stream`
+- `Content-Length`: the length of the body as sent (compressed, if it is)
+- `ETag: "<hash>"`: the same 16 lowercase hex digits as `v` in the current `replaySrc` (start of the SHA-256 of the uncompressed body)
+- `X-Image-Width: <width>`, `X-Image-Height: <height>`: the frame size, the same as the widget's `width`/`height`
+- `X-Frame-Count: <n>`, 2–24
+- `X-Frame-Format: gray4`
+- `Cache-Control: no-cache`
+- `Vary: Accept-Encoding`
+- `Content-Encoding: gzip` only when the request's `Accept-Encoding` contains
+  `gzip`; otherwise the body is never compressed. Devices should send
+  `Accept-Encoding: gzip`: the strip is several MB raw.
+
+Other answers:
+
+- `If-None-Match` with the current ETag (weak tags and `*` too): `304`, no body, same `ETag`.
+- `HEAD`: the same headers, no body.
+- `503 {"error":"replay not ready"}` with `Retry-After: 30` while there are fewer than 2 frames.
+- `404 {"error":"not found"}` when the server runs without the radar (`WEATHER_SOURCE=off`).
+- Other methods: `405` with `Allow: GET, HEAD`.
+
+Device rules:
+
+- Accept only a `200` with `X-Frame-Count` present and between 2 and 24, whose body after decoding is exactly `X-Frame-Count` × `ceil(width × height / 2)` bytes, and, when they are sent, `X-Image-Width`/`X-Image-Height` equal to the widget's `width`/`height`. Anything else is an error (see *Replay* under `map`): show it briefly and keep the still image.
+- No retry after an error; the next tap tries again.
+- The download runs on its own connection, beside the state polling, and only while the radar page is shown.
+
 ## `POST /api/tiles/:id` (testing only)
 
 Sets one widget by hand.
@@ -402,7 +479,7 @@ or a wrong token gets `401 {"error":"unauthorized"}` with
 `WWW-Authenticate: Bearer realm="pbmonitor"`, before the body is read; nothing
 changes. Without a token POST is open (the server logs a warning at start).
 The GET endpoints (`/api/state`, `/api/health`,
-`/api/map.gray`) never need a token, so the device sends none.
+`/api/map.gray`, `/api/radar.gray`, `/api/radar/replay.gray`) never need a token, so the device sends none.
 
 Body: a JSON object with any of these fields:
 
@@ -430,12 +507,12 @@ with nothing changed:
   widget keeps its type; a new one has `type` (default `tile`);
 - a new widget on a new page when there are already 8 pages;
 - a new widget on a page that already has 32 widgets;
-- a widget of type `weather` or `map` (they are written by the server's weather source).
+- a widget of type `weather` or `map`, which includes the `radar` widget (they are written by the server's weather source).
 
 The demo generator overwrites its own widgets on its next tick: on page
 `overview` the tiles `cpu`, `ram`, `disk`, `uptime`, `build`, `clock`; on
 page `trends` the charts `cpu_hist` (line), `disk_use` (donut), `requests`
-(bar) and `ram_hist` (line). Widgets with other ids stay as set. The weather source overwrites `weather` and `map` on every refresh.
+(bar) and `ram_hist` (line). Widgets with other ids stay as set. The weather source overwrites `weather`, `map` and `radar` on every refresh.
 
 ## Errors
 

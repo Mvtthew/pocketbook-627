@@ -14,7 +14,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -23,7 +25,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 45
+      "cloud_cover": 45,
+      "wind_speed_10m": 3.5,
+      "wind_direction_10m": 245
     }
   },
   {
@@ -42,7 +46,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -51,7 +57,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 33
+      "cloud_cover": 33,
+      "wind_speed_10m": 4.7,
+      "wind_direction_10m": 246
     }
   },
   {
@@ -70,7 +78,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -79,7 +89,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 7
+      "cloud_cover": 7,
+      "wind_speed_10m": 5.5,
+      "wind_direction_10m": 245
     }
   },
   {
@@ -98,7 +110,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -107,7 +121,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 5
+      "cloud_cover": 5,
+      "wind_speed_10m": 5.6,
+      "wind_direction_10m": 239
     }
   },
   {
@@ -126,7 +142,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -135,7 +153,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 69
+      "cloud_cover": 69,
+      "wind_speed_10m": 5.5,
+      "wind_direction_10m": 228
     }
   },
   {
@@ -154,7 +174,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -163,7 +185,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 85
+      "cloud_cover": 85,
+      "wind_speed_10m": 5.7,
+      "wind_direction_10m": 216
     }
   },
   {
@@ -182,7 +206,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -191,7 +217,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 41
+      "cloud_cover": 41,
+      "wind_speed_10m": 4.9,
+      "wind_direction_10m": 249
     }
   },
   {
@@ -210,7 +238,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -219,7 +249,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 54
+      "cloud_cover": 54,
+      "wind_speed_10m": 5.8,
+      "wind_direction_10m": 251
     }
   },
   {
@@ -238,7 +270,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -247,7 +281,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 66
+      "cloud_cover": 66,
+      "wind_speed_10m": 6.1,
+      "wind_direction_10m": 252
     }
   },
   {
@@ -266,7 +302,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -275,7 +313,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 6.1,
+      "wind_direction_10m": 249
     }
   },
   {
@@ -294,7 +334,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -303,7 +345,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 6.1,
+      "wind_direction_10m": 241
     }
   },
   {
@@ -322,7 +366,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -331,7 +377,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 6.7,
+      "wind_direction_10m": 230
     }
   },
   {
@@ -350,7 +398,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -359,7 +409,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 91
+      "cloud_cover": 91,
+      "wind_speed_10m": 6.0,
+      "wind_direction_10m": 255
     }
   },
   {
@@ -378,7 +430,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -387,7 +441,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 6.6,
+      "wind_direction_10m": 255
     }
   },
   {
@@ -406,7 +462,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -415,7 +473,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 6.6,
+      "wind_direction_10m": 257
     }
   },
   {
@@ -434,7 +494,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -443,7 +505,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 6.5,
+      "wind_direction_10m": 257
     }
   },
   {
@@ -462,7 +526,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -471,7 +537,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 6.9,
+      "wind_direction_10m": 253
     }
   },
   {
@@ -490,7 +558,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -499,7 +569,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 7.9,
+      "wind_direction_10m": 244
     }
   },
   {
@@ -518,7 +590,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -527,7 +601,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 7.0,
+      "wind_direction_10m": 262
     }
   },
   {
@@ -546,7 +622,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -555,7 +633,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 7.1,
+      "wind_direction_10m": 260
     }
   },
   {
@@ -574,7 +654,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -583,7 +665,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 7.0,
+      "wind_direction_10m": 261
     }
   },
   {
@@ -602,7 +686,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -611,7 +697,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 7.2,
+      "wind_direction_10m": 263
     }
   },
   {
@@ -630,7 +718,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -639,7 +729,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 8.0,
+      "wind_direction_10m": 262
     }
   },
   {
@@ -658,7 +750,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -667,7 +761,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 9.2,
+      "wind_direction_10m": 256
     }
   },
   {
@@ -686,7 +782,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -695,7 +793,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 7.6,
+      "wind_direction_10m": 272
     }
   },
   {
@@ -714,7 +814,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -723,7 +825,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 7.6,
+      "wind_direction_10m": 266
     }
   },
   {
@@ -742,7 +846,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -751,7 +857,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 7.6,
+      "wind_direction_10m": 265
     }
   },
   {
@@ -770,7 +878,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -779,7 +889,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 8.2,
+      "wind_direction_10m": 267
     }
   },
   {
@@ -798,7 +910,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -807,7 +921,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 9.3,
+      "wind_direction_10m": 268
     }
   },
   {
@@ -826,7 +942,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -835,7 +953,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 10.6,
+      "wind_direction_10m": 266
     }
   },
   {
@@ -854,7 +974,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -863,7 +985,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 8.1,
+      "wind_direction_10m": 284
     }
   },
   {
@@ -882,7 +1006,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -891,7 +1017,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 8.0,
+      "wind_direction_10m": 275
     }
   },
   {
@@ -910,7 +1038,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -919,7 +1049,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 8.4,
+      "wind_direction_10m": 271
     }
   },
   {
@@ -938,7 +1070,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -947,7 +1081,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 9.4,
+      "wind_direction_10m": 271
     }
   },
   {
@@ -966,7 +1102,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -975,7 +1113,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 10.6,
+      "wind_direction_10m": 273
     }
   },
   {
@@ -994,7 +1134,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -1003,7 +1145,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 11.8,
+      "wind_direction_10m": 273
     }
   },
   {
@@ -1022,7 +1166,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -1031,7 +1177,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 8.5,
+      "wind_direction_10m": 298
     }
   },
   {
@@ -1050,7 +1198,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -1059,7 +1209,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 8.7,
+      "wind_direction_10m": 287
     }
   },
   {
@@ -1078,7 +1230,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -1087,7 +1241,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 9.5,
+      "wind_direction_10m": 279
     }
   },
   {
@@ -1106,7 +1262,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -1115,7 +1273,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 10.7,
+      "wind_direction_10m": 276
     }
   },
   {
@@ -1134,7 +1294,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -1143,7 +1305,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 11.9,
+      "wind_direction_10m": 277
     }
   },
   {
@@ -1162,7 +1326,9 @@
       "precipitation": "mm",
       "rain": "mm",
       "snowfall": "cm",
-      "cloud_cover": "%"
+      "cloud_cover": "%",
+      "wind_speed_10m": "m/s",
+      "wind_direction_10m": "°"
     },
     "current": {
       "time": "2026-12-04T10:30",
@@ -1171,7 +1337,9 @@
       "precipitation": 0.0,
       "rain": 0.0,
       "snowfall": 0.0,
-      "cloud_cover": 100
+      "cloud_cover": 100,
+      "wind_speed_10m": 12.7,
+      "wind_direction_10m": 279
     }
   }
 ]

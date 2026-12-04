@@ -34,25 +34,29 @@ export const RADAR_RAIN = {
   ],
 } as const;
 
-// The second (unlabelled) block of the RainViewer CSV, taken as snow (inferred, never seen on a real tile).
-export const RADAR_SNOW = {
-  from: -9,
-  colors: [
-    // -9..9: semi-transparent (=> none)
-    "ceffff0c", "cdffff19", "ccffff26", "cbffff33", "cbffff3f", "caffff4c", "c9ffff59", "c8ffff66", "c7ffff72", "c7ffff7f",
-    "c6ffff8c", "c5ffff99", "c4ffffa5", "c3ffffb2", "c3ffffbf", "c2ffffcc", "c1ffffd8", "c0ffffe5", "bffffff2",
-    // 10..34: opaque
-    "bfffffff", "b8f8ffff", "b2f2ffff", "abebffff", "a5e5ffff", "9fdfffff", "98d8ffff", "92d2ffff", "8bcbffff", "85c5ffff",
-    "7fbfffff", "78b8ffff", "72b2ffff", "6babffff", "65a5ffff", "5f9fffff", "5b9bffff", "5898ffff", "5595ffff", "5292ffff",
-    "4f8fffff", "4b8bffff", "4888ffff", "4585ffff", "4282ffff",
-    // 35..
-    "3f7fffff", "3b7bffff", "3878ffff", "3575ffff", "3272ffff", "2f6fffff", "2b6bffff", "2868ffff", "2565ffff", "2262ffff",
-    "1f5fffff", "1b5bffff", "1858ffff", "1555ffff", "1252ffff", "0f4fffff", "0c4bffff", "0948ffff", "0645ffff", "0242ffff",
-    "003fffff", "003bffff", "0038ffff", "0035ffff", "0032ffff", "002fffff", "002bffff", "0028ffff", "0025ffff", "0022ffff",
-    "001fffff", "001bffff", "0018ffff", "0015ffff", "0012ffff", "000fffff", "000cffff", "0009ffff", "0006ffff", "0002ffff",
-    "0000ffff",
-  ],
-} as const;
+// Snow (tile option `_1`): real tiles draw it as a pink ramp that is not in the
+// colour table. Colours seen on RainViewer tiles (scheme 2, `0_1`) at -0.3 °C on
+// 2026-12-04, RRGGBBAA, faintest first. They are recognised by hue
+// (`isSnowPink`), not by nearest colour; this list is for tests and fixtures.
+export const RADAR_SNOW_SEEN = ["ffcfdda5", "ffc0d3d8", "ffbdd1e5", "ffa3bfff"] as const;
+
+/**
+ * Lowest alpha that counts as an echo for snow pink: above the most opaque
+ * "none" entry of the rain table (14 dBZ, alpha 0xbe), so a pink as faint as
+ * rain below 15 dBZ is none too.
+ */
+export const RADAR_ECHO_MIN_ALPHA = parseInt(RADAR_RAIN.colors[14 - RADAR_RAIN.from]!.slice(6), 16) + 1;
+
+/**
+ * Whether an RGB colour is the snow pink: red-dominant with blue above green
+ * (pink to light magenta). The rain table never matches: its magentas have
+ * blue = red (r − b ≥ 16 fails), its yellows/reds have no blue above green,
+ * its blues/greens are not red-dominant, the semi-transparent grays have
+ * blue below green and white has no hue.
+ */
+export function isSnowPink(r: number, g: number, b: number): boolean {
+  return r >= 128 && b > g && r - b >= 16 && r - g >= 24;
+}
 
 /** Radar classes. */
 export const NONE = 0;
@@ -114,13 +118,13 @@ export const RADAR_PALETTE: readonly PaletteEntry[] = [
     const dbz = RADAR_RAIN.from + i;
     return hexEntry(c, dbz < 15 ? NONE : dbz < 35 ? RAIN : HEAVY);
   }),
-  // Snow: the semi-transparent entries (-9..9 dBZ) are none; every opaque one (from 10 dBZ) is snow.
-  ...RADAR_SNOW.colors.map((c, i) => hexEntry(c, RADAR_SNOW.from + i < 10 ? NONE : SNOW)),
 ];
 
 /**
- * RGBA radar pixels → classes (0 none, 1 rain, 2 heavy rain, 3 snow) by
- * nearest palette colour. Alpha 0 is none.
+ * RGBA radar pixels → classes (0 none, 1 rain, 2 heavy rain, 3 snow). Snow
+ * pink (`isSnowPink`) is snow when its alpha is at least
+ * `RADAR_ECHO_MIN_ALPHA`, else none; any other colour takes the class of the
+ * nearest rain palette colour. Alpha 0 is none.
  */
 export function classifyRadar(rgba: Uint8Array, channels = 4): Uint8Array {
   const n = Math.floor(rgba.length / channels);
@@ -135,6 +139,10 @@ export function classifyRadar(rgba: Uint8Array, channels = 4): Uint8Array {
     const b = rgba[o + 2];
     const key = ((r << 24) | (g << 16) | (b << 8) | a) >>> 0;
     let cls = memo.get(key);
+    if (cls === undefined && isSnowPink(r, g, b)) {
+      cls = a >= RADAR_ECHO_MIN_ALPHA ? SNOW : NONE;
+      memo.set(key, cls);
+    }
     if (cls === undefined) {
       let best = Infinity;
       cls = NONE;
@@ -391,18 +399,35 @@ export function formatHhmm(d: Date, timeZone: string): string {
   }
 }
 
-function hhmm(d: Date | null, timeZone: string): string {
+/** "HH:MM" of `d` in `timeZone`, or "n/a" for null. */
+export function hhmm(d: Date | null, timeZone: string): string {
   return d ? formatHhmm(d, timeZone) : "n/a";
 }
 
 const g = (level: number) => level * 17;
+/** The 8-bit gray of a 16-gray level (level × 17). */
+export const gray = g;
 
-function text(x: number, y: number, size: number, s: string, opts: { anchor?: string; bold?: boolean; halo?: boolean } = {}): string {
+/** One SVG `<text>` (black; `halo` adds a white outline), the text escaped. */
+export function svgText(x: number, y: number, size: number, s: string, opts: { anchor?: string; bold?: boolean; halo?: boolean } = {}): string {
   const halo = opts.halo ? ` stroke="#fff" stroke-width="${Math.round(size / 4)}" stroke-linejoin="round" paint-order="stroke"` : "";
   return (
     `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" font-size="${size}"${opts.bold ? ' font-weight="bold"' : ""}` +
     `${opts.anchor ? ` text-anchor="${opts.anchor}"` : ""} fill="#000"${halo}>${escapeXml(s)}</text>`
   );
+}
+const text = svgText;
+
+/**
+ * Takes the first channel of `channels`-channel `w` × `h` gray pixels,
+ * rounds each to the nearest of the 16 grays (multiples of 17) and hashes
+ * the result (first 16 hex digits of its SHA-256).
+ */
+export function quantizeAndHash(data: Uint8Array, channels: number, w: number, h: number): { pixels: Buffer; hash: string } {
+  const pixels = Buffer.alloc(w * h);
+  for (let i = 0; i < pixels.length; i++) pixels[i] = Math.round(data[i * channels] / 17) * 17;
+  const hash = createHash("sha256").update(pixels).digest("hex").slice(0, 16);
+  return { pixels, hash };
 }
 
 /** Legend swatch box, relative to the top of the legend strip. */
@@ -498,9 +523,6 @@ export async function composeMap(input: ComposeInput): Promise<ComposedMap> {
     .grayscale()
     .raw()
     .toBuffer({ resolveWithObject: true });
-  const ch = info.channels;
-  const pixels = Buffer.alloc(w * h);
-  for (let i = 0; i < pixels.length; i++) pixels[i] = Math.round(data[i * ch] / 17) * 17;
-  const hash = createHash("sha256").update(pixels).digest("hex").slice(0, 16);
+  const { pixels, hash } = quantizeAndHash(data, info.channels, w, h);
   return { pixels, width: w, height: h, hash, snowPixels };
 }

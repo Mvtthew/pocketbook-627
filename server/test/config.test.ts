@@ -9,12 +9,31 @@ test("WEATHER_TZ must be a known IANA time zone", () => {
   assert.throws(() => loadConfig({ WEATHER_TZ: "Europe/Warsw" }), /WEATHER_TZ must be an IANA time zone .*"Europe\/Warsw"/);
 });
 
-test("MAP_HEIGHT leaves at least 200 px of map above the 104 px legend", () => {
-  assert.equal(MAP_MIN_HEIGHT, 304);
-  assert.equal(loadConfig({ MAP_HEIGHT: "304" }).mapHeight, 304);
-  assert.throws(() => loadConfig({ MAP_HEIGHT: "303" }), /MAP_HEIGHT must be >= 304 \(the 104 px legend plus at least 200 px of map\), got 303/);
-  assert.throws(() => loadConfig({ MAP_HEIGHT: "100" }), /MAP_HEIGHT must be >= 304/);
+test("MAP_HEIGHT leaves at least 200 px of map above the 130 px radar legend", () => {
+  assert.equal(MAP_MIN_HEIGHT, 330);
+  assert.equal(loadConfig({ MAP_HEIGHT: "330" }).mapHeight, 330);
+  assert.throws(() => loadConfig({ MAP_HEIGHT: "329" }), /MAP_HEIGHT must be >= 330 \(the 130 px radar legend plus at least 200 px of map\), got 329/);
+  assert.throws(() => loadConfig({ MAP_HEIGHT: "304" }), /MAP_HEIGHT must be >= 330/);
   assert.throws(() => loadConfig({ MAP_HEIGHT: "1025" }), /MAP_HEIGHT must be an integer in 1\.\.1024/);
+});
+
+test("radar settings: defaults and ranges", () => {
+  const d = loadConfig({});
+  assert.equal(d.radarPollSec, 300);
+  assert.equal(d.radarHistoryMin, 120);
+  assert.equal(d.radarReplayFrameMs, 1000);
+  assert.equal(d.radarReplayHoldMs, 2000);
+  const c = loadConfig({ RADAR_POLL_SEC: "30", RADAR_HISTORY_MIN: "20", RADAR_REPLAY_FRAME_MS: "250", RADAR_REPLAY_HOLD_MS: "0" });
+  assert.deepEqual([c.radarPollSec, c.radarHistoryMin, c.radarReplayFrameMs, c.radarReplayHoldMs], [30, 20, 250, 0]);
+  const e = loadConfig({ RADAR_HISTORY_MIN: "120", RADAR_REPLAY_FRAME_MS: "5000", RADAR_REPLAY_HOLD_MS: "10000" });
+  assert.deepEqual([e.radarHistoryMin, e.radarReplayFrameMs, e.radarReplayHoldMs], [120, 5000, 10000]);
+  assert.throws(() => loadConfig({ RADAR_POLL_SEC: "29" }), /RADAR_POLL_SEC must be an integer >= 30, got "29"/);
+  assert.throws(() => loadConfig({ RADAR_HISTORY_MIN: "19" }), /RADAR_HISTORY_MIN must be an integer in 20\.\.120/);
+  assert.throws(() => loadConfig({ RADAR_HISTORY_MIN: "121" }), /RADAR_HISTORY_MIN must be an integer in 20\.\.120/);
+  assert.throws(() => loadConfig({ RADAR_REPLAY_FRAME_MS: "249" }), /RADAR_REPLAY_FRAME_MS must be an integer in 250\.\.5000/);
+  assert.throws(() => loadConfig({ RADAR_REPLAY_FRAME_MS: "5001" }), /RADAR_REPLAY_FRAME_MS/);
+  assert.throws(() => loadConfig({ RADAR_REPLAY_HOLD_MS: "-1" }), /RADAR_REPLAY_HOLD_MS must be an integer in 0\.\.10000/);
+  assert.throws(() => loadConfig({ RADAR_REPLAY_HOLD_MS: "1.5" }), /RADAR_REPLAY_HOLD_MS/);
 });
 
 test("API_TOKEN is optional and trimmed", () => {

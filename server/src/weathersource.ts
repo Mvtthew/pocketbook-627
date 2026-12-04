@@ -10,6 +10,9 @@
  * per layer from its LayerCache: `warn` while any used layer is failing,
  * `error` when a failing layer has had no good data for 60 minutes; never
  * `unknown` once an image is published. A timer callback never throws.
+ *
+ * The Open-Meteo grid is a `GridFeed` shared with the radar (radarsource.ts),
+ * and `layersStatus` gives both the same status rules.
  */
 import { readFileSync } from "node:fs";
 import type { Config } from "./config.js";
@@ -33,6 +36,7 @@ export const WEATHER_ID = "weather";
 export const MAP_ID = "map";
 export const WEATHER_PAGE = { id: "weather", title: "Weather", cols: 1, rows: 1, refreshSec: 900 } as const;
 export const MAP_PAGE = { id: "map", title: "Weather map", cols: 1, rows: 1, refreshSec: 900 } as const;
+export const RADAR_PAGE = { id: "radar", title: "Radar", cols: 1, rows: 1, refreshSec: 300 } as const;
 /** No good data for this long: status `error`. */
 export const STALE_MS = 60 * 60 * 1000;
 /**
@@ -64,6 +68,93 @@ export interface WeatherDeps {
   log?: (msg: string) => void;
   /** Folder with the fixture files; default `../fixtures/` next to this file. */
   fixturesDir?: URL;
+  /** The shared Open-Meteo grid; default: a new one (`createGridFeed`). */
+  grid?: GridFeed;
+}
+
+/**
+ * The Open-Meteo grid shared by the map and the radar: one cache, fetched at
+ * most every GRID_MIN_INTERVAL_MS (failed attempts count too) whoever asks.
+ */
+export interface GridFeed {
+  cache: LayerCache<GridData>;
+  /** Fetches the grid unless the last attempt was under 15 min ago; joins a fetch in flight. Never throws. */
+  refresh(): Promise<void>;
+}
+
+export function createGridFeed(
+  cfg: Pick<Config, "mapBbox" | "weatherTz">,
+  deps: Pick<WeatherDeps, "fetch" | "now" | "log"> = {},
+): GridFeed {
+  const now = deps.now ?? (() => new Date());
+  const log = deps.log ?? (() => {});
+  const fetchFn = deps.fetch ?? globalThis.fetch;
+  const cache = new LayerCache<GridData>();
+  let triedAt: Date | null = null;
+  let inFlight: Promise<void> | null = null;
+  const refresh = (): Promise<void> => {
+    if (inFlight) return inFlight;
+    if (triedAt !== null && now().getTime() - triedAt.getTime() < GRID_MIN_INTERVAL_MS) return Promise.resolve();
+    triedAt = now();
+    inFlight = (async () => {
+      try {
+        if (!(await cache.refresh(() => fetchGrid(cfg.mapBbox as LonLatBox, fetchFn, cfg.weatherTz), now))) {
+          log(`grid: Open-Meteo failed: ${cache.error}`);
+        }
+      } finally {
+        inFlight = null;
+      }
+    })();
+    return inFlight;
+  };
+  return { cache, refresh };
+}
+
+export interface LayersStatusInput {
+  /** The layers drawn, by name; a layer with `error` set is failing. */
+  layers: readonly (readonly [string, LayerCache<unknown>])[];
+  /** Whether an image has been published. */
+  hasImage: boolean;
+  /** When the last image was composed. */
+  builtAt: Date | null;
+  /** The last compose failed. */
+  buildFailed: boolean;
+  /** Name of the compose step in `detail`, e.g. "map build". */
+  buildName?: string;
+  startedAt: Date;
+  now: Date;
+  tz: string;
+  /** Appended to `detail` and makes the status at least `warn` (e.g. the clouds time warning). */
+  extraWarning?: string | null;
+}
+
+/**
+ * Status of an image built from layers (the map, the radar), see the file
+ * comment. A layer that never loaded counts from its first failure.
+ */
+export function layersStatus(i: LayersStatusInput): { status: "ok" | "warn" | "error" | "unknown"; detail: string } {
+  const t = i.now.getTime();
+  const failing = i.layers.filter(([, c]) => c.error !== null);
+  const problems = failing.map(([n]) => n);
+  if (i.buildFailed) problems.push(i.buildName ?? "map build");
+  let detail = problems.length ? `${problems.join(", ")} failed` : "";
+  if (!i.hasImage) {
+    return { status: t - i.startedAt.getTime() >= STALE_MS ? "error" : "unknown", detail };
+  }
+  const lastGood = (c: LayerCache<unknown>) => c.goodAt ?? c.errorSince ?? i.startedAt;
+  // "error" = no good data for 60 min: every layer it draws has failed for that long.
+  // One stale layer while another still refreshes is only "warn".
+  const stale =
+    i.layers.every(([, c]) => c.error !== null && t - lastGood(c).getTime() >= STALE_MS) ||
+    (i.buildFailed && i.builtAt !== null && t - i.builtAt.getTime() >= STALE_MS);
+  // since when: the oldest good data among the failing parts
+  const since = [...failing.map(([, c]) => c.goodAt), ...(i.buildFailed ? [i.builtAt] : [])]
+    .filter((d): d is Date => d !== null)
+    .sort((a, b) => a.getTime() - b.getTime())[0];
+  if (since) detail += `, data from ${hhmm(since, i.tz)}`;
+  if (i.extraWarning) detail = detail ? `${detail}; ${i.extraWarning}` : i.extraWarning;
+  const status = stale ? "error" : problems.length || i.extraWarning ? "warn" : "ok";
+  return { status, detail };
 }
 
 export interface WeatherSource {
@@ -76,11 +167,13 @@ export interface WeatherSource {
   refreshWeather: () => Promise<void>;
   /** One map build now (live mode); never throws. */
   refreshMap: () => Promise<void>;
+  /** The Open-Meteo grid, shared with the radar. */
+  grid: GridFeed;
 }
 
 /** The pages the weather source adds after the demo pages; none when off. */
 export function weatherPages(cfg: Pick<Config, "weatherSource">): { id: string; title: string; cols: number; rows: number; refreshSec: number }[] {
-  return cfg.weatherSource === "off" ? [] : [{ ...WEATHER_PAGE }, { ...MAP_PAGE }];
+  return cfg.weatherSource === "off" ? [] : [{ ...WEATHER_PAGE }, { ...MAP_PAGE }, { ...RADAR_PAGE }];
 }
 
 const hhmm = formatHhmm;
@@ -94,10 +187,11 @@ export function startWeather(store: Store, cfg: WeatherConfig, deps: WeatherDeps
   const log = deps.log ?? (() => {});
   const fetchFn = deps.fetch ?? globalThis.fetch;
   const fixturesDir = deps.fixturesDir ?? new URL("../fixtures/", import.meta.url);
+  const gridFeed = deps.grid ?? createGridFeed(cfg, { fetch: fetchFn, now, log });
 
   if (cfg.weatherSource === "off") {
     const noop = async () => {};
-    return { stop: () => {}, mapImage: () => "off", ready: Promise.resolve(), refreshWeather: noop, refreshMap: noop };
+    return { stop: () => {}, mapImage: () => "off", ready: Promise.resolve(), refreshWeather: noop, refreshMap: noop, grid: gridFeed };
   }
 
   const W = cfg.mapWidth;
@@ -172,7 +266,7 @@ export function startWeather(store: Store, cfg: WeatherConfig, deps: WeatherDeps
       }
     })();
     const noop = async () => {};
-    return { stop: () => {}, mapImage: () => image, ready, refreshWeather: noop, refreshMap: noop };
+    return { stop: () => {}, mapImage: () => image, ready, refreshWeather: noop, refreshMap: noop, grid: gridFeed };
   }
 
   // ------------------------------------------------------------ live mode
@@ -201,48 +295,31 @@ export function startWeather(store: Store, cfg: WeatherConfig, deps: WeatherDeps
 
   const radar = new LayerCache<Uint8Array>();
   const clouds = new LayerCache<Uint8Array>();
-  const grid = new LayerCache<GridData>();
+  const grid = gridFeed.cache;
   /** The layers this configuration draws; their caches decide the map status. */
   const layers: [string, LayerCache<unknown>][] = [
     ["radar", radar],
     ["grid", grid],
     ...(cfg.mapClouds === "eumetsat" ? [["clouds", clouds] as [string, LayerCache<unknown>]] : []),
   ];
-  let gridTriedAt: Date | null = null;
   /** Set when the last cloud fetch worked but had no slot time. */
   let cloudWarning: string | null = null;
   /** When the last image was composed. */
   let builtAt: Date | null = null;
   let mapBusy = false;
 
-  /**
-   * Map status from the layer caches (and a failed compose): see the file comment.
-   * A layer that never loaded counts from its first failure.
-   */
-  const mapStatus = (buildFailed: boolean): WidgetPatch => {
-    const t = now().getTime();
-    const failing = layers.filter(([, c]) => c.error !== null);
-    const problems = failing.map(([n]) => n);
-    if (buildFailed) problems.push("map build");
-    let detail = problems.length ? `${problems.join(", ")} failed` : "";
-    if (!image) {
-      return { status: t - startedAt.getTime() >= STALE_MS ? "error" : "unknown", detail };
-    }
-    const lastGood = (c: LayerCache<unknown>) => c.goodAt ?? c.errorSince ?? startedAt;
-    // "error" = no good data for 60 min: every layer it draws has failed for that long.
-    // One stale layer while another still refreshes is only "warn".
-    const stale =
-      layers.every(([, c]) => c.error !== null && t - lastGood(c).getTime() >= STALE_MS) ||
-      (buildFailed && builtAt !== null && t - builtAt.getTime() >= STALE_MS);
-    // since when: the oldest good data among the failing parts
-    const since = [...failing.map(([, c]) => c.goodAt), ...(buildFailed ? [builtAt] : [])]
-      .filter((d): d is Date => d !== null)
-      .sort((a, b) => a.getTime() - b.getTime())[0];
-    if (since) detail += `, data from ${hhmm(since, tz)}`;
-    if (cloudWarning && clouds.error === null) detail = detail ? `${detail}; ${cloudWarning}` : cloudWarning;
-    const status = stale ? "error" : problems.length || cloudWarning ? "warn" : "ok";
-    return { status, detail };
-  };
+  /** Map status from the layer caches (and a failed compose): see `layersStatus`. */
+  const mapStatus = (buildFailed: boolean): WidgetPatch =>
+    layersStatus({
+      layers,
+      hasImage: image !== undefined,
+      builtAt,
+      buildFailed,
+      startedAt,
+      now: now(),
+      tz,
+      extraWarning: cloudWarning && clouds.error === null ? cloudWarning : null,
+    });
 
   const refreshMap = async (): Promise<void> => {
     if (mapBusy) return;
@@ -262,10 +339,7 @@ export function startWeather(store: Store, cfg: WeatherConfig, deps: WeatherDeps
         }, now),
         radar,
       );
-      if (gridTriedAt === null || now().getTime() - gridTriedAt.getTime() >= GRID_MIN_INTERVAL_MS) {
-        gridTriedAt = now();
-        await step("grid", grid.refresh(() => fetchGrid(bbox, fetchFn, tz), now), grid);
-      }
+      await gridFeed.refresh(); // shared with the radar; logs its own failures
       if (cfg.mapClouds === "eumetsat") {
         await step(
           "clouds",
@@ -331,5 +405,6 @@ export function startWeather(store: Store, cfg: WeatherConfig, deps: WeatherDeps
     ready,
     refreshWeather,
     refreshMap,
+    grid: gridFeed,
   };
 }

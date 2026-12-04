@@ -372,6 +372,45 @@ test("weather and map fields apply only to their type", () => {
   assert.equal(store.patchError("wx", { series: [], labels: [], min: 0, marks: [], night: false }), undefined);
 });
 
+test("map replay fields: key order, map only, empty/null/invalid removes them", () => {
+  const store = new Store({ title: "T", initialVersion: 1 });
+  // patch keys deliberately in reverse order
+  store.update({
+    rd: {
+      status: "ok", replayHoldMs: 2000, replayFrameMs: 1000, replaySrc: "/api/radar/replay.gray?v=8c41e0a9d27b3f56",
+      height: 20, width: 10, src: "/api/radar.gray?v=0123456789abcdef", title: "Radar", type: "map", page: "radar",
+    },
+    t: { value: "1" },
+  });
+  const keys = ["type", "id", "title", "src", "width", "height", "replaySrc", "replayFrameMs", "replayHoldMs", "status", "updatedAt"];
+  assert.deepEqual(Object.keys(store.getWidget("rd")!), keys);
+  const doc = JSON.parse(store.getStateJson());
+  const rd = doc.pages.find((p: { id: string }) => p.id === "radar").widgets[0];
+  assert.deepEqual(Object.keys(rd), keys);
+  assert.deepEqual([rd.replaySrc, rd.replayFrameMs, rd.replayHoldMs], ["/api/radar/replay.gray?v=8c41e0a9d27b3f56", 1000, 2000]);
+
+  // a hold of 0 is a valid value
+  store.setTile("rd", { replayHoldMs: 0 });
+  assert.equal((store.getWidget("rd") as MapWidget).replayHoldMs, 0);
+  store.setTile("rd", { replaySrc: "", replayFrameMs: null, replayHoldMs: 1.5 });
+  let m = store.getWidget("rd") as MapWidget;
+  assert.deepEqual(["replaySrc" in m, "replayFrameMs" in m, "replayHoldMs" in m], [false, false, false]);
+  store.setTile("rd", { replaySrc: "/x", replayFrameMs: 500, replayHoldMs: 100 });
+  store.setTile("rd", { replaySrc: null, replayFrameMs: -1, replayHoldMs: null });
+  m = store.getWidget("rd") as MapWidget;
+  assert.deepEqual(["replaySrc" in m, "replayFrameMs" in m, "replayHoldMs" in m], [false, false, false]);
+  assert.equal(m.src, "/api/radar.gray?v=0123456789abcdef"); // src untouched
+
+  // only for map widgets
+  const v = store.getVersion();
+  assert.equal(store.setTile("t", { replaySrc: "/x", replayFrameMs: 1000, replayHoldMs: 2000 }), false);
+  assert.equal(store.getVersion(), v);
+  assert.match(store.patchError("t", { replaySrc: "/x" })!, /replaySrc applies to map widgets; t is a tile/);
+  assert.match(store.patchError("t", { replayFrameMs: 1 })!, /replayFrameMs applies to map widgets/);
+  assert.match(store.patchError("t", { replayHoldMs: null })!, /replayHoldMs applies to map widgets/);
+  assert.equal(store.patchError("rd", { replaySrc: "/x", replayFrameMs: 1, replayHoldMs: 0 }), undefined);
+});
+
 test("an identical map or weather patch does not bump the version", () => {
   const store = new Store({ title: "T", initialVersion: 1 });
   const map = () => ({ type: "map" as const, title: "Map", src: "/api/map.gray?v=0123456789abcdef", width: 734, height: 864, status: "ok" as const });

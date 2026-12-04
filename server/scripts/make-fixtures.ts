@@ -7,13 +7,16 @@
 // the pixels come out the same.
 //   npm run make-fixtures            (writes ../fixtures/)
 //   npm run make-fixtures -- <dir>   (writes somewhere else)
-// The Open-Meteo JSON fixtures (CC BY 4.0) are not touched.
+// The Open-Meteo JSON fixtures (CC BY 4.0) are captures; the only change is
+// that synthetic wind (`wind_speed_10m`, `wind_direction_10m`, see
+// gridWithWind) is added to open-meteo-grid.json, which was captured before
+// the server asked for wind. Its other values are left as captured.
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
-import { RADAR_RAIN, RADAR_SNOW } from "../src/mapcompose.js";
+import { RADAR_RAIN, RADAR_SNOW_SEEN } from "../src/mapcompose.js";
 
 const RADAR_TILE = 512;
 const CLOUDS_W = 734;
@@ -58,19 +61,28 @@ interface Cell {
   rim: number;
 }
 
+/**
+ * The snow pinks seen on real tiles (faintest first) in made-up dBZ bands:
+ * below 10 the faint one (alpha 165, none), then 10, 15 and 20 dBZ up.
+ */
+function snowHex(dbz: number): string {
+  const d = Math.round(dbz);
+  return RADAR_SNOW_SEEN[d < 10 ? 0 : d < 15 ? 1 : d < 20 ? 2 : 3];
+}
+
 /** A palette colour for `dbz` (clamped to the table). */
 function radarColour(kind: Cell["kind"], dbz: number): Rgba {
-  const table = kind === "rain" ? RADAR_RAIN : RADAR_SNOW;
-  const i = Math.max(0, Math.min(table.colors.length - 1, Math.round(dbz) - table.from));
-  return hex(table.colors[i]!);
+  if (kind === "snow") return hex(snowHex(dbz));
+  const i = Math.max(0, Math.min(RADAR_RAIN.colors.length - 1, Math.round(dbz) - RADAR_RAIN.from));
+  return hex(RADAR_RAIN.colors[i]!);
 }
 
 /**
  * One 512 × 512 RGBA tile: transparent, with each cell drawn as rings of
  * falling dBZ from `top` at the centre to `rim` at the edge. A rain cell
  * starting above 35 dBZ has a heavy core, then rain, then a semi-transparent
- * rim below 15 dBZ (which counts as none); a snow cell has opaque snow and a
- * semi-transparent rim below 10 dBZ.
+ * rim below 15 dBZ (which counts as none); a snow cell has snow pinks and a
+ * fainter pink rim below 10 dBZ (which counts as none).
  */
 async function radarTile(cells: Cell[]): Promise<Buffer> {
   const px = Buffer.alloc(RADAR_TILE * RADAR_TILE * 4);
@@ -208,19 +220,53 @@ function indexJson(): string {
 /**
  * The colour table in the layout of RainViewer's CSV (a header, then a block
  * of 128 rows from -32 to 95 dBZ for rain and an unlabelled second block for
- * snow), with only the scheme the code uses, filled from the palette in
- * src/mapcompose.ts: transparent below the table, the last entry above it.
+ * snow), with only the scheme the code uses: the rain block from the palette
+ * in src/mapcompose.ts (transparent below the table, the last entry above it),
+ * the snow block from the snow pinks seen on real tiles in the bands of
+ * `snowHex` (transparent below -5 dBZ).
  */
 function colorsCsv(): string {
   const rows = ["dBZ / RGBA,Universal Blue"];
-  for (const table of [RADAR_RAIN, RADAR_SNOW]) {
-    for (let dbz = -32; dbz <= 95; dbz++) {
-      const i = dbz - table.from;
-      const c = i < 0 ? "00000000" : table.colors[Math.min(i, table.colors.length - 1)]!;
-      rows.push(`${dbz},#${c}`);
-    }
+  for (let dbz = -32; dbz <= 95; dbz++) {
+    const i = dbz - RADAR_RAIN.from;
+    const c = i < 0 ? "00000000" : RADAR_RAIN.colors[Math.min(i, RADAR_RAIN.colors.length - 1)]!;
+    rows.push(`${dbz},#${c}`);
   }
+  for (let dbz = -32; dbz <= 95; dbz++) rows.push(`${dbz},#${dbz < -5 ? "00000000" : snowHex(dbz)}`);
   return rows.join("\n") + "\n";
+}
+
+// ---------------------------------------------------------------- grid wind
+
+/**
+ * Synthetic wind for location `k` of the 6 × 7 grid (row-major, south to
+ * north, west to east): a westerly that veers and strengthens to the north
+ * and east, about 13-40 km/h, with a calmer corner in the south-west.
+ * `[speed m/s (1 decimal), direction degrees from (integer)]`.
+ */
+export function syntheticWind(k: number): [speed: number, dir: number] {
+  const i = k % 6;
+  const j = Math.floor(k / 6);
+  const speed = 3.5 + 0.9 * j + 0.6 * i + 0.8 * Math.sin(0.9 * i + 0.6 * j);
+  const dir = 245 + 9 * j - 5 * i + 10 * Math.sin(0.7 * i - 0.5 * j);
+  return [Math.round(speed * 10) / 10, (Math.round(dir) + 360) % 360];
+}
+
+/**
+ * The captured grid JSON text with synthetic wind added to each location
+ * (after `cloud_cover` in `current` and `current_units`), formatting kept.
+ * Idempotent: text that already has wind is returned unchanged.
+ */
+export function gridWithWind(text: string): string {
+  if (text.includes("wind_speed_10m")) return text;
+  let k = 0;
+  return text
+    .replace(/^(\s*)"cloud_cover": "%"/gm, (_m, ind: string) =>
+      `${ind}"cloud_cover": "%",\n${ind}"wind_speed_10m": "m/s",\n${ind}"wind_direction_10m": "\u00b0"`)
+    .replace(/^(\s*)"cloud_cover": (-?[\d.]+)/gm, (_m, ind: string, v: string) => {
+      const [sp, dir] = syntheticWind(k++);
+      return `${ind}"cloud_cover": ${v},\n${ind}"wind_speed_10m": ${sp.toFixed(1)},\n${ind}"wind_direction_10m": ${dir}`;
+    });
 }
 
 async function main(argv: string[]): Promise<void> {
@@ -237,6 +283,7 @@ async function main(argv: string[]): Promise<void> {
   out("clouds-clm.png", await cloudsPng());
   out("clouds-clm-legend.png", await legendPng());
   out("eumetview-clm-capabilities.xml", capabilitiesXml());
+  out("open-meteo-grid.json", gridWithWind(readFileSync(join(here, "../fixtures/open-meteo-grid.json"), "utf8")));
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

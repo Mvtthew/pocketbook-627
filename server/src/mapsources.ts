@@ -47,6 +47,10 @@ export interface GridCell {
   rain: number;
   snowfall: number;
   cloudCover: number;
+  /** Wind speed at 10 m, m/s (`wind_speed_unit=ms`). */
+  windSpeed: number;
+  /** Wind direction at 10 m, degrees, meteorological (where it comes from). */
+  windDir: number;
 }
 
 export interface GridData {
@@ -90,34 +94,59 @@ async function getImage(fetchFn: FetchFn, url: string): Promise<Buffer> {
 
 // ---------------------------------------------------------------- radar
 
+/** Tile options: smooth 0, snow colours 1 (snow is drawn in a pink ramp, see `isSnowPink`). */
+export const RADAR_TILE_OPTS = "0_1";
+
+/** One past radar frame of the RainViewer index. */
+export interface RadarIndexFrame {
+  time: Date;
+  path: string;
+}
+
 /**
- * Radar: the newest `radar.past` frame of the RainViewer index, z7 512 px
- * tiles (scheme 2, options `0_1`) stitched, cut to the fitted box and resized
- * to `width` × `height` with the nearest kernel (no blended colours).
- * `time` is the frame time from the index.
+ * The RainViewer index: the tile host and every `radar.past` frame, oldest
+ * first (sorted by time; entries without a numeric time or a string path are
+ * skipped). Throws when the host is missing or there is no frame.
  */
-export async function fetchRadar(
-  fitted: MercBox,
-  width: number,
-  height: number,
-  fetchFn: FetchFn = globalThis.fetch,
-): Promise<Timed<RgbaImage>> {
+export async function fetchRadarIndex(fetchFn: FetchFn = globalThis.fetch): Promise<{ host: string; frames: RadarIndexFrame[] }> {
   const index = (await (await get(fetchFn, RAINVIEWER_INDEX_URL)).json()) as {
     host?: unknown;
     radar?: { past?: { time?: unknown; path?: unknown }[] };
   };
   const past = index.radar?.past;
-  const frame = Array.isArray(past) ? past[past.length - 1] : undefined;
-  if (typeof index.host !== "string" || typeof frame?.path !== "string" || typeof frame.time !== "number") {
-    throw new Error("RainViewer index has no radar frame");
+  const frames: RadarIndexFrame[] = [];
+  if (Array.isArray(past)) {
+    for (const f of past) {
+      if (typeof f?.path === "string" && typeof f.time === "number" && Number.isFinite(f.time)) {
+        frames.push({ time: new Date(f.time * 1000), path: f.path });
+      }
+    }
   }
+  if (typeof index.host !== "string" || frames.length === 0) throw new Error("RainViewer index has no radar frame");
+  frames.sort((a, b) => a.time.getTime() - b.time.getTime());
+  return { host: index.host, frames };
+}
+
+/**
+ * One radar frame: z7 512 px tiles (scheme 2, options `RADAR_TILE_OPTS`)
+ * stitched, cut to the fitted box and resized to `width` × `height` with the
+ * nearest kernel (no blended colours).
+ */
+export async function fetchRadarFrame(
+  host: string,
+  path: string,
+  fitted: MercBox,
+  width: number,
+  height: number,
+  fetchFn: FetchFn = globalThis.fetch,
+): Promise<RgbaImage> {
   const range = tileRange(RADAR_ZOOM, fitted);
   const nx = range.xMax - range.xMin + 1;
   const ny = range.yMax - range.yMin + 1;
   const tiles: OverlayOptions[] = [];
   for (let y = range.yMin; y <= range.yMax; y++) {
     for (let x = range.xMin; x <= range.xMax; x++) {
-      const url = `${index.host}${frame.path}/${RADAR_TILE}/${RADAR_ZOOM}/${x}/${y}/2/0_1.png`;
+      const url = `${host}${path}/${RADAR_TILE}/${RADAR_ZOOM}/${x}/${y}/2/${RADAR_TILE_OPTS}.png`;
       const png = await getImage(fetchFn, url);
       // Normalise every tile to 512x512 RGBA before stitching.
       const input = await sharp(png).ensureAlpha().resize(RADAR_TILE, RADAR_TILE, { fit: "fill", kernel: "nearest" }).png().toBuffer();
@@ -141,7 +170,22 @@ export async function fetchRadar(
     .resize(width, height, { fit: "fill", kernel: "nearest" })
     .raw()
     .toBuffer();
-  return { data: { rgba, width, height }, time: new Date(frame.time * 1000) };
+  return { rgba, width, height };
+}
+
+/**
+ * Radar: the newest `radar.past` frame of the RainViewer index
+ * (`fetchRadarIndex` + `fetchRadarFrame`). `time` is the frame time from the index.
+ */
+export async function fetchRadar(
+  fitted: MercBox,
+  width: number,
+  height: number,
+  fetchFn: FetchFn = globalThis.fetch,
+): Promise<Timed<RgbaImage>> {
+  const { host, frames } = await fetchRadarIndex(fetchFn);
+  const frame = frames[frames.length - 1]!;
+  return { data: await fetchRadarFrame(host, frame.path, fitted, width, height, fetchFn), time: frame.time };
 }
 
 // ---------------------------------------------------------------- clouds
@@ -211,7 +255,8 @@ export interface CloudResult extends Timed<RgbaImage> {
  * so `time` is the data time and an unchanged slot gives the same pixels.
  * When the capabilities fail, GetMap is asked without TIME (the server's
  * default, also the latest slot), `time` is the fetch time (`now()`) and
- * `warning` says why.
+ * `warning` says why. With `slot` (an ISO time, see `cloudSlotFor`) the
+ * capabilities are skipped and that slot is asked for (history backfill).
  */
 export async function fetchClouds(
   fitted: MercBox,
@@ -219,19 +264,37 @@ export async function fetchClouds(
   height: number,
   fetchFn: FetchFn = globalThis.fetch,
   now: () => Date = () => new Date(),
+  slot?: string,
 ): Promise<CloudResult> {
-  let slot: string | null = null;
+  let at: string | null = slot ?? null;
   let warning: string | undefined;
-  try {
-    slot = await fetchCloudTime(fetchFn);
-  } catch (err) {
-    warning = `clouds time unknown (${err instanceof Error ? err.message : String(err)})`;
+  if (at === null) {
+    try {
+      at = await fetchCloudTime(fetchFn);
+    } catch (err) {
+      warning = `clouds time unknown (${err instanceof Error ? err.message : String(err)})`;
+    }
   }
   const fetchedAt = now();
-  const png = await getImage(fetchFn, eumetviewUrl(fitted, width, height, slot ?? undefined));
+  const png = await getImage(fetchFn, eumetviewUrl(fitted, width, height, at ?? undefined));
   const rgba = await sharp(png).ensureAlpha().resize(width, height, { fit: "fill", kernel: "nearest" }).raw().toBuffer();
-  const time = slot !== null ? new Date(slot) : fetchedAt;
+  const time = at !== null ? new Date(at) : fetchedAt;
   return warning ? { data: { rgba, width, height }, time, warning } : { data: { rgba, width, height }, time };
+}
+
+/** The EUMETView cloud slot period. */
+export const CLOUD_SLOT_MS = 15 * 60 * 1000;
+
+/**
+ * The 15-min cloud slot at or before `time`, never after `latest` (the
+ * newest slot of the capabilities), as an ISO string ("...T09:15:00.000Z").
+ * An unparsable `latest` is not a cap.
+ */
+export function cloudSlotFor(time: Date, latest: string): string {
+  let ms = Math.floor(time.getTime() / CLOUD_SLOT_MS) * CLOUD_SLOT_MS;
+  const cap = Date.parse(latest);
+  if (Number.isFinite(cap) && ms > cap) ms = Math.floor(cap / CLOUD_SLOT_MS) * CLOUD_SLOT_MS;
+  return new Date(ms).toISOString();
 }
 
 // ---------------------------------------------------------------- grid
@@ -255,7 +318,8 @@ export function gridUrl(bbox: LonLatBox, timeZone = "Europe/Warsaw"): string {
   const pts = gridPoints(bbox);
   return (
     `${OPEN_METEO_URL}?latitude=${pts.map((p) => p.lat).join(",")}&longitude=${pts.map((p) => p.lon).join(",")}` +
-    `&current=temperature_2m,precipitation,rain,snowfall,cloud_cover&timezone=${encodeURIComponent(timeZone)}`
+    `&current=temperature_2m,precipitation,rain,snowfall,cloud_cover,wind_speed_10m,wind_direction_10m` +
+    `&wind_speed_unit=ms&timezone=${encodeURIComponent(timeZone)}`
   );
 }
 
@@ -290,6 +354,8 @@ export function parseGrid(body: unknown, bbox: LonLatBox): Timed<GridData> {
       rain: num(c.rain, "rain"),
       snowfall: num(c.snowfall, "snowfall"),
       cloudCover: num(c.cloud_cover, "cloud_cover"),
+      windSpeed: num(c.wind_speed_10m, "wind_speed_10m"),
+      windDir: num(c.wind_direction_10m, "wind_direction_10m"),
     };
   });
   if (time === null) throw new Error("grid: no current.time");

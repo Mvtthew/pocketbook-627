@@ -21,6 +21,32 @@ export interface MapImage {
   hash: string;
 }
 
+/**
+ * The current radar replay strip (docs/protocol.md, GET /api/radar/replay.gray):
+ * `count` frames of `width` × `height` pixels, oldest first, each
+ * ceil(width × height / 2) bytes of gray4 (high nibble first).
+ */
+export interface ReplayStrip {
+  /** The uncompressed strip: count × ceil(width × height / 2) bytes. */
+  body: Buffer;
+  /** gzip of `body`, sent when the request accepts gzip. */
+  gzip: Buffer;
+  /** 16 lowercase hex digits (start of the SHA-256 of `body`); also `v` in the widget's `replaySrc`. */
+  hash: string;
+  count: number;
+  width: number;
+  height: number;
+}
+
+/** Bytes of one gray4 replay frame. */
+export function replayFrameBytes(width: number, height: number): number {
+  return Math.ceil((width * height) / 2);
+}
+
+/** Frames a strip may hold (docs/protocol.md, Device limits). */
+export const REPLAY_MIN_FRAMES = 2;
+export const REPLAY_MAX_FRAMES = 24;
+
 export interface ServerOptions {
   log?: (msg: string) => void;
   /**
@@ -29,6 +55,14 @@ export interface ServerOptions {
    * (404). Leaving the option out is the same as "off".
    */
   mapImage?: () => MapImage | undefined | "off";
+  /** The radar still image for GET /api/radar.gray; same meaning as `mapImage`. */
+  radarImage?: () => MapImage | undefined | "off";
+  /**
+   * The replay strip for GET /api/radar/replay.gray: the strip, undefined
+   * while there are fewer than 2 frames (503), or "off" when the server runs
+   * without the radar (404). Leaving the option out is the same as "off".
+   */
+  replay?: () => ReplayStrip | undefined | "off";
   /** When set, POST /api/tiles/:id needs `Authorization: Bearer <apiToken>` (else 401). */
   apiToken?: string;
 }
@@ -273,13 +307,20 @@ export function createServer(store: Store, opts: ServerOptions): http.Server {
     sendJson(res, created ? 201 : 200, { version: store.getVersion(), tile: store.getWidget(id) });
   }
 
-  function handleMapImage(req: IncomingMessage, res: ServerResponse): void {
-    const img = opts.mapImage?.() ?? (opts.mapImage ? undefined : "off");
+  /** GET/HEAD of an 8-bit gray image (/api/map.gray, /api/radar.gray). */
+  function handleGrayImage(
+    req: IncomingMessage,
+    res: ServerResponse,
+    get: (() => MapImage | undefined | "off") | undefined,
+    what: string,
+  ): void {
+    const img = get ? get() : "off";
+    const notReady = () => sendJson(res, 503, { error: `${what} not ready` }, { "Retry-After": "30" });
     if (img === "off") return sendJson(res, 404, { error: "not found" });
-    if (img === undefined) return sendJson(res, 503, { error: "map not ready" }, { "Retry-After": "30" });
+    if (img === undefined) return notReady();
     if (img.pixels.length !== img.width * img.height) {
-      log(`error: map image is ${img.pixels.length} bytes, expected ${img.width}x${img.height}`);
-      return sendJson(res, 503, { error: "map not ready" }, { "Retry-After": "30" });
+      log(`error: ${what} image is ${img.pixels.length} bytes, expected ${img.width}x${img.height}`);
+      return notReady();
     }
     const etag = `"${img.hash}"`;
     if (ifNoneMatchHits(req.headers["if-none-match"], etag)) {
@@ -299,6 +340,42 @@ export function createServer(store: Store, opts: ServerOptions): http.Server {
     else res.end(img.pixels);
   }
 
+  /** GET/HEAD /api/radar/replay.gray: the gray4 strip, gzip only when accepted. */
+  function handleReplay(req: IncomingMessage, res: ServerResponse): void {
+    const strip = opts.replay ? opts.replay() : "off";
+    const notReady = () => sendJson(res, 503, { error: "replay not ready" }, { "Retry-After": "30" });
+    if (strip === "off") return sendJson(res, 404, { error: "not found" });
+    if (strip === undefined) return notReady();
+    const expected = strip.count * replayFrameBytes(strip.width, strip.height);
+    if (strip.count < REPLAY_MIN_FRAMES || strip.count > REPLAY_MAX_FRAMES || strip.body.length !== expected) {
+      log(`error: replay strip is ${strip.body.length} bytes for ${strip.count} frames of ${strip.width}x${strip.height}`);
+      return notReady();
+    }
+    const etag = `"${strip.hash}"`;
+    if (ifNoneMatchHits(req.headers["if-none-match"], etag)) {
+      res.writeHead(304, { ETag: etag, "Cache-Control": "no-cache", Vary: "Accept-Encoding" });
+      res.end();
+      return;
+    }
+    const gzip = /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""));
+    const body = gzip ? strip.gzip : strip.body;
+    const headers: http.OutgoingHttpHeaders = {
+      "Content-Type": "application/octet-stream",
+      "Content-Length": body.length,
+      ETag: etag,
+      "X-Image-Width": String(strip.width),
+      "X-Image-Height": String(strip.height),
+      "X-Frame-Count": String(strip.count),
+      "X-Frame-Format": "gray4",
+      "Cache-Control": "no-cache",
+      Vary: "Accept-Encoding",
+    };
+    if (gzip) headers["Content-Encoding"] = "gzip";
+    res.writeHead(200, headers);
+    if (req.method === "HEAD") res.end();
+    else res.end(body);
+  }
+
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     const path = url.pathname.replace(/\/+$/, "") || "/";
@@ -315,7 +392,15 @@ export function createServer(store: Store, opts: ServerOptions): http.Server {
     }
     if (path === "/api/map.gray") {
       if (!isGet) return methodNotAllowed(res, "GET, HEAD");
-      return handleMapImage(req, res);
+      return handleGrayImage(req, res, opts.mapImage, "map");
+    }
+    if (path === "/api/radar.gray") {
+      if (!isGet) return methodNotAllowed(res, "GET, HEAD");
+      return handleGrayImage(req, res, opts.radarImage, "radar");
+    }
+    if (path === "/api/radar/replay.gray") {
+      if (!isGet) return methodNotAllowed(res, "GET, HEAD");
+      return handleReplay(req, res);
     }
     const m = /^\/api\/tiles\/([^/]+)$/.exec(path);
     if (m) {

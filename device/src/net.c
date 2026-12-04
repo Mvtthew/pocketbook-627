@@ -5,7 +5,9 @@
  * into shared_t.
  * A second thread (the image worker, started and joined by the first)
  * downloads the map image named in shared_t.img_want (set by the UI for the
- * shown page) on its own connection (protocol.md `GET /api/map.gray`).
+ * shown page) on its own connection (protocol.md `GET /api/map.gray`),
+ * and, before that, the replay strip named in shared_t.rep_want (set by the
+ * UI on a tap; protocol.md `GET /api/radar/replay.gray`).
  * No InkView here, ever: this runs on the worker threads. */
 #include "net.h"
 
@@ -25,6 +27,7 @@
 
 #include "image.h"
 #include "log.h"
+#include "replay.h"
 #include "state.h"
 
 #define NET_UA "pbmonitor/0.1"
@@ -35,6 +38,7 @@
 #define NET_BACKOFF_MAX 60.0
 #define NET_WAIT_NET_STEP 2.0
 #define IMG_TIMEOUT 60L
+#define REP_TIMEOUT 60L /* the UI gives up after RP_LOAD_TIMEOUT_SEC and cancels */
 #define IMG_IDLE_WAIT 60.0 /* re-check period while there is nothing to fetch */
 /* Longest single cv wait for the next poll. The cv counts CLOCK_MONOTONIC,
  * which stops while the device is suspended; due times are BOOTTIME
@@ -46,7 +50,10 @@
 enum { R_OK, R_FAIL, R_STOPPED };
 
 /* Why a callback aborted the transfer. */
-enum { AB_NONE, AB_STOP, AB_STATUS, AB_TOOBIG };
+enum { AB_NONE, AB_STOP, AB_STATUS, AB_TOOBIG, AB_CANCEL, AB_HDR, AB_NOMEM };
+
+/* Result of a replay fetch the UI no longer wants (no error, no retry). */
+#define R_CANCELLED 3
 
 /* What the worker knows about one page. */
 typedef struct {
@@ -516,8 +523,8 @@ static int poll_once(net_ctx *c, const char *page)
 
 /* ---- image worker ------------------------------------------------------ */
 
-/* Runs beside the state worker. Never touches need_net, conn or force:
- * those belong to the state worker. */
+/* Runs beside the state worker. Never touches conn or force: those belong
+ * to the state worker. Sets need_net only while a replay waits for Wi-Fi. */
 typedef struct {
     shared_t *sh;
     char server_url[sizeof ((pbm_config *)0)->server_url];
@@ -525,6 +532,8 @@ typedef struct {
     char fail_src[256]; /* src the backoff below applies to, "" = none */
     double backoff, retry_at;
     unsigned rnd;
+    int gzip;              /* libcurl can decode gzip: send Accept-Encoding */
+    unsigned rep_done_gen; /* sh->rep_gen of the last replay request handled */
 
     /* per request */
     CURL *h;
@@ -535,6 +544,11 @@ typedef struct {
     int hdr_w, hdr_h;   /* X-Image-Width/Height, 0 = not sent, IMG_HDR_BAD = invalid */
     unsigned char *buf; /* malloc(cap) */
     size_t len, cap;
+    /* replay requests only */
+    const char *rep_src; /* the rep_want being fetched; NULL for a map image */
+    int rep_w, rep_h;
+    int hdr_n;           /* X-Frame-Count, as hdr_w */
+    char hdr_err[128];   /* why AB_HDR rejected the headers */
 } img_ctx;
 
 static int img_xferinfo(void *ud, curl_off_t dlt, curl_off_t dln, curl_off_t ult, curl_off_t uln)
@@ -543,9 +557,14 @@ static int img_xferinfo(void *ud, curl_off_t dlt, curl_off_t dln, curl_off_t ult
     img_ctx *c = ud;
     pthread_mutex_lock(&c->sh->mu);
     int stop = c->sh->stop;
+    int cancel = c->rep_src && strcmp(c->sh->rep_want, c->rep_src) != 0;
     pthread_mutex_unlock(&c->sh->mu);
     if (stop) {
         c->abort_reason = AB_STOP;
+        return 1;
+    }
+    if (cancel) { /* the UI cancelled, or the page was left */
+        c->abort_reason = AB_CANCEL;
         return 1;
     }
     return 0;
@@ -556,12 +575,39 @@ static size_t img_header(char *p, size_t sz, size_t nm, void *ud)
     img_ctx *c = ud;
     size_t n = sz * nm;
     if (n >= 5 && strncmp(p, "HTTP/", 5) == 0) {
-        c->hdr_w = c->hdr_h = 0; /* new response */
+        c->hdr_w = c->hdr_h = c->hdr_n = 0; /* new response */
     } else {
         img_header_dim(p, n, "X-Image-Width", &c->hdr_w);
         img_header_dim(p, n, "X-Image-Height", &c->hdr_h);
+        img_header_dim(p, n, "X-Frame-Count", &c->hdr_n);
     }
     return n;
+}
+
+/* Replay: the first body bytes are here, so are the headers. Check them
+ * (X-Frame-Count, X-Image-*) and allocate exactly the strip they announce.
+ * Returns 0, or -1 with abort_reason set. */
+static int rep_alloc(img_ctx *c)
+{
+    size_t fb = replay_frame_bytes(c->rep_w, c->rep_h);
+    size_t want = c->hdr_n >= PBM_REPLAY_MIN_FRAMES && c->hdr_n <= PBM_REPLAY_MAX_FRAMES
+                      ? (size_t)c->hdr_n * fb
+                      : 0;
+    /* want is right whenever the headers are: then only they can fail */
+    if (replay_check(want, c->rep_w, c->rep_h, c->hdr_w, c->hdr_h, c->hdr_n, c->hdr_err,
+                     sizeof c->hdr_err) != 0) {
+        if (!c->hdr_err[0])
+            snprintf(c->hdr_err, sizeof c->hdr_err, "bad headers");
+        c->abort_reason = AB_HDR;
+        return -1;
+    }
+    c->buf = malloc(want);
+    if (!c->buf) {
+        c->abort_reason = AB_NOMEM;
+        return -1;
+    }
+    c->cap = want;
+    return 0;
 }
 
 static size_t img_write(char *p, size_t sz, size_t nm, void *ud)
@@ -576,6 +622,8 @@ static size_t img_write(char *p, size_t sz, size_t nm, void *ud)
             return 0;
         }
     }
+    if (c->rep_src && !c->buf && rep_alloc(c) != 0)
+        return 0;
     if (n > c->cap - c->len) {
         c->abort_reason = AB_TOOBIG;
         return 0;
@@ -583,6 +631,62 @@ static size_t img_write(char *p, size_t sz, size_t nm, void *ud)
     memcpy(c->buf + c->len, p, n);
     c->len += n;
     return n;
+}
+
+/* GET url into c->buf (set up by the caller; for a replay, allocated by
+ * rep_alloc). gzip: send Accept-Encoding: gzip and let curl decode. */
+static CURLcode img_get(img_ctx *c, const char *url, long timeout, int gzip)
+{
+    CURL *hd = curl_easy_init();
+    if (!hd) {
+        snprintf(c->errbuf, sizeof c->errbuf, "curl_easy_init failed");
+        return CURLE_FAILED_INIT;
+    }
+    c->h = hd;
+    c->len = 0;
+    c->errbuf[0] = '\0';
+    c->hdr_err[0] = '\0';
+    c->abort_reason = AB_NONE;
+    c->status_checked = 0;
+    c->http_code = 0;
+    c->hdr_w = c->hdr_h = c->hdr_n = 0;
+    curl_easy_setopt(hd, CURLOPT_URL, url);
+    curl_easy_setopt(hd, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(hd, CURLOPT_CONNECTTIMEOUT, NET_CONNECT_TIMEOUT);
+    curl_easy_setopt(hd, CURLOPT_TIMEOUT, timeout);
+    curl_easy_setopt(hd, CURLOPT_USERAGENT, NET_UA);
+    curl_easy_setopt(hd, CURLOPT_ERRORBUFFER, c->errbuf);
+    curl_easy_setopt(hd, CURLOPT_FOLLOWLOCATION, 0L);
+#if LIBCURL_VERSION_NUM >= 0x075500 /* 7.85.0 */
+    curl_easy_setopt(hd, CURLOPT_PROTOCOLS_STR, "http");
+#else
+    curl_easy_setopt(hd, CURLOPT_PROTOCOLS, (long)CURLPROTO_HTTP);
+#endif
+    if (gzip)
+        curl_easy_setopt(hd, CURLOPT_ACCEPT_ENCODING, "gzip");
+    curl_easy_setopt(hd, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(hd, CURLOPT_XFERINFOFUNCTION, img_xferinfo);
+    curl_easy_setopt(hd, CURLOPT_XFERINFODATA, c);
+    curl_easy_setopt(hd, CURLOPT_HEADERFUNCTION, img_header);
+    curl_easy_setopt(hd, CURLOPT_HEADERDATA, c);
+    curl_easy_setopt(hd, CURLOPT_WRITEFUNCTION, img_write);
+    curl_easy_setopt(hd, CURLOPT_WRITEDATA, c);
+
+    CURLcode rc = curl_easy_perform(hd);
+    if (!c->status_checked)
+        curl_easy_getinfo(hd, CURLINFO_RESPONSE_CODE, &c->http_code);
+    curl_easy_cleanup(hd);
+    c->h = NULL;
+    return rc;
+}
+
+/* The curl error of a failed img_get, without a trailing newline. */
+static void img_curl_err(img_ctx *c, CURLcode rc, char *err, size_t errn)
+{
+    snprintf(err, errn, "%s", c->errbuf[0] ? c->errbuf : curl_easy_strerror(rc));
+    size_t l = strlen(err);
+    if (l && err[l - 1] == '\n')
+        err[l - 1] = '\0';
 }
 
 /* Download src (w x h) for the widget `owner` (pbm_image.owner). Returns R_OK with *out set, R_STOPPED, or R_FAIL
@@ -603,46 +707,9 @@ static int img_fetch(img_ctx *c, const char *src, const char *owner, int w, int 
     }
     char url[512];
     snprintf(url, sizeof url, "%s%s", c->server_url, src);
-    CURL *hd = curl_easy_init();
-    if (!hd) {
-        free(c->buf);
-        c->buf = NULL;
-        snprintf(err, errn, "curl_easy_init failed");
-        return R_FAIL;
-    }
-    c->h = hd;
-    c->len = 0;
-    c->errbuf[0] = '\0';
-    c->abort_reason = AB_NONE;
-    c->status_checked = 0;
-    c->http_code = 0;
-    c->hdr_w = c->hdr_h = 0;
-    curl_easy_setopt(hd, CURLOPT_URL, url);
-    curl_easy_setopt(hd, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(hd, CURLOPT_CONNECTTIMEOUT, NET_CONNECT_TIMEOUT);
-    curl_easy_setopt(hd, CURLOPT_TIMEOUT, IMG_TIMEOUT);
-    curl_easy_setopt(hd, CURLOPT_USERAGENT, NET_UA);
-    curl_easy_setopt(hd, CURLOPT_ERRORBUFFER, c->errbuf);
-    curl_easy_setopt(hd, CURLOPT_FOLLOWLOCATION, 0L);
-#if LIBCURL_VERSION_NUM >= 0x075500 /* 7.85.0 */
-    curl_easy_setopt(hd, CURLOPT_PROTOCOLS_STR, "http");
-#else
-    curl_easy_setopt(hd, CURLOPT_PROTOCOLS, (long)CURLPROTO_HTTP);
-#endif
-    curl_easy_setopt(hd, CURLOPT_NOPROGRESS, 0L);
-    curl_easy_setopt(hd, CURLOPT_XFERINFOFUNCTION, img_xferinfo);
-    curl_easy_setopt(hd, CURLOPT_XFERINFODATA, c);
-    curl_easy_setopt(hd, CURLOPT_HEADERFUNCTION, img_header);
-    curl_easy_setopt(hd, CURLOPT_HEADERDATA, c);
-    curl_easy_setopt(hd, CURLOPT_WRITEFUNCTION, img_write);
-    curl_easy_setopt(hd, CURLOPT_WRITEDATA, c);
-
+    c->rep_src = NULL;
     LOGD("img: GET %s (%dx%d)", url, w, h);
-    CURLcode rc = curl_easy_perform(hd);
-    if (!c->status_checked)
-        curl_easy_getinfo(hd, CURLINFO_RESPONSE_CODE, &c->http_code);
-    curl_easy_cleanup(hd);
-    c->h = NULL;
+    CURLcode rc = img_get(c, url, IMG_TIMEOUT, 0);
 
     int r = R_FAIL;
     if (c->abort_reason == AB_STOP) {
@@ -652,10 +719,7 @@ static int img_fetch(img_ctx *c, const char *src, const char *owner, int w, int 
     } else if (c->abort_reason == AB_TOOBIG) {
         snprintf(err, errn, "image is over %zu bytes, expected %zu", c->cap, c->cap);
     } else if (rc != CURLE_OK) {
-        snprintf(err, errn, "%s", c->errbuf[0] ? c->errbuf : curl_easy_strerror(rc));
-        size_t l = strlen(err);
-        if (l && err[l - 1] == '\n')
-            err[l - 1] = '\0';
+        img_curl_err(c, rc, err, errn);
     } else if (c->http_code != 200) { /* no body: the write callback never ran */
         snprintf(err, errn, "HTTP %ld", c->http_code);
     } else if (img_check(c->len, w, h, c->hdr_w, c->hdr_h, err, errn) == 0) {
@@ -678,6 +742,66 @@ static int img_fetch(img_ctx *c, const char *src, const char *owner, int w, int 
     return r;
 }
 
+/* Download the replay strip src for a w x h map (protocol.md
+ * `GET /api/radar/replay.gray`). Returns R_OK with *out set, R_STOPPED,
+ * R_CANCELLED (rep_want changed: no error), or R_FAIL with a message in err. */
+static int rep_fetch(img_ctx *c, const char *src, int w, int h, pbm_replay **out, char *err,
+                     size_t errn)
+{
+    *out = NULL;
+    if (replay_max_bytes(w, h) == 0) {
+        snprintf(err, errn, "bad widget size %dx%d", w, h);
+        return R_FAIL;
+    }
+    char url[512];
+    snprintf(url, sizeof url, "%s%s", c->server_url, src);
+    c->buf = NULL; /* rep_alloc allocates it once the headers are in */
+    c->cap = 0;
+    c->rep_src = src;
+    c->rep_w = w;
+    c->rep_h = h;
+    LOGD("rep: GET %s (%dx%d, %s)", url, w, h, c->gzip ? "gzip" : "identity");
+    CURLcode rc = img_get(c, url, REP_TIMEOUT, c->gzip);
+    c->rep_src = NULL;
+
+    int r = R_FAIL;
+    if (c->abort_reason == AB_STOP) {
+        r = R_STOPPED;
+    } else if (c->abort_reason == AB_CANCEL) {
+        r = R_CANCELLED;
+    } else if (c->abort_reason == AB_STATUS) {
+        snprintf(err, errn, "HTTP %ld", c->http_code);
+    } else if (c->abort_reason == AB_HDR) {
+        snprintf(err, errn, "%s", c->hdr_err);
+    } else if (c->abort_reason == AB_NOMEM) {
+        snprintf(err, errn, "out of memory for %d frames", c->hdr_n);
+    } else if (c->abort_reason == AB_TOOBIG) {
+        snprintf(err, errn, "more than %zu bytes, expected %zu", c->cap, c->cap);
+    } else if (rc != CURLE_OK) {
+        img_curl_err(c, rc, err, errn);
+    } else if (c->http_code != 200) { /* no body: the write callback never ran */
+        snprintf(err, errn, "HTTP %ld", c->http_code);
+    } else if (replay_check(c->len, w, h, c->hdr_w, c->hdr_h, c->hdr_n, err, errn) == 0) {
+        pbm_replay *rp = malloc(sizeof *rp);
+        if (!rp) {
+            snprintf(err, errn, "out of memory");
+        } else {
+            snprintf(rp->src, sizeof rp->src, "%s", src);
+            rp->w = w;
+            rp->h = h;
+            rp->n = c->hdr_n;
+            rp->frame_bytes = replay_frame_bytes(w, h);
+            rp->data = c->buf;
+            c->buf = NULL;
+            *out = rp;
+            r = R_OK;
+        }
+    }
+    free(c->buf);
+    c->buf = NULL;
+    return r;
+}
+
 /* Clear img_err (sh->mu held); a seq bump only when it was set. */
 static void img_err_clear_locked(shared_t *sh)
 {
@@ -688,35 +812,61 @@ static void img_err_clear_locked(shared_t *sh)
     pthread_cond_broadcast(&sh->cv);
 }
 
+/* What img_wait_want found to do. */
+enum { JOB_STOP, JOB_IMG, JOB_REP };
+
 /* Wait for a src to fetch (copied into src/owner/w/h) and for net_ok.
- * Clears img_err when a fetch starts for another src than the one that
- * failed, so an old error never shows for the new map. Leaving the map page
- * (img_want "") keeps img_err and the backoff: back on that page within
- * the backoff, the map shows the error and the UI does not tick fast for
- * an image that is not coming. Returns 1 on stop. */
+ * A replay request (rep_want set, rep_gen not handled yet) comes first: the
+ * user is waiting for it; it has no backoff (a failure is not retried).
+ * For a map image: clears img_err when a fetch starts for another src than
+ * the one that failed, so an old error never shows for the new map. Leaving
+ * the map page (img_want "") keeps img_err and the backoff: back on that
+ * page within the backoff, the map shows the error and the UI does not tick
+ * fast for an image that is not coming. Returns JOB_STOP on stop, JOB_REP
+ * (with *gen = the rep_gen taken) or JOB_IMG. */
 static int img_wait_want(img_ctx *c, char *src, size_t srcn, char *owner, size_t ownern, int *w,
-                         int *h)
+                         int *h, unsigned *gen)
 {
     shared_t *sh = c->sh;
+    int job = JOB_STOP;
     pthread_mutex_lock(&sh->mu);
     for (;;) {
         if (sh->stop)
             break;
+        int rep = sh->rep_want[0] && sh->rep_gen != c->rep_done_gen;
         const char *want = sh->img_want;
-        if (!want[0] || strcmp(want, c->have_src) == 0) {
+        int img = want[0] && strcmp(want, c->have_src) != 0;
+        if (!rep && !img) {
             shared_timedwait(sh, IMG_IDLE_WAIT);
             continue;
         }
-        if (strcmp(want, c->fail_src) == 0) {
+        if (!rep && strcmp(want, c->fail_src) == 0) {
             double rem = c->retry_at - mono_now();
             if (rem > 0) {
                 shared_timedwait(sh, rem);
                 continue;
             }
         }
-        if (!sh->net_ok) { /* the state worker asks the UI for Wi-Fi */
+        if (!sh->net_ok) {
+            /* the state worker asks the UI for Wi-Fi when it polls; a replay
+             * cannot wait for that (the state worker may sleep for minutes,
+             * Wi-Fi off in deep idle): ask on every step, as gate_net does */
+            if (rep) {
+                sh->need_net = 1;
+                pthread_cond_broadcast(&sh->cv);
+            }
             shared_timedwait(sh, NET_WAIT_NET_STEP);
             continue;
+        }
+        if (rep) {
+            sh->rep_busy = 1; /* cleared by img_thread after the fetch */
+            snprintf(src, srcn, "%s", sh->rep_want);
+            owner[0] = '\0';
+            *w = sh->rep_w;
+            *h = sh->rep_h;
+            *gen = sh->rep_gen;
+            job = JOB_REP;
+            break;
         }
         if (strcmp(want, c->fail_src) != 0)
             img_err_clear_locked(sh);
@@ -725,11 +875,57 @@ static int img_wait_want(img_ctx *c, char *src, size_t srcn, char *owner, size_t
         snprintf(owner, ownern, "%s", sh->img_want_owner);
         *w = sh->img_want_w;
         *h = sh->img_want_h;
+        job = JOB_IMG;
         break;
     }
-    int s = sh->stop;
     pthread_mutex_unlock(&sh->mu);
-    return s;
+    return job;
+}
+
+/* One replay request (src, w x h, taken at rep_gen gen). Hands the strip or
+ * the error to the UI only while rep_want still names src; a cancel sets
+ * nothing. Returns 1 on stop. */
+static int rep_job(img_ctx *c, const char *src, int w, int h, unsigned gen)
+{
+    shared_t *sh = c->sh;
+    char err[128] = "";
+    double t0 = mono_now();
+    pbm_replay *rp = NULL;
+    int r = rep_fetch(c, src, w, h, &rp, err, sizeof err);
+    pthread_mutex_lock(&sh->mu);
+    sh->rep_busy = 0;
+    int wanted = strcmp(sh->rep_want, src) == 0;
+    /* a repeated request for the same src while it downloaded is answered
+     * too, unless the fetch was cancelled (src was unwanted for a moment):
+     * then the repeated request is still open and fetched again */
+    c->rep_done_gen = (wanted && r != R_CANCELLED) ? sh->rep_gen : gen;
+    if (r == R_OK && wanted) {
+        replay_free(sh->rep_pending);
+        sh->rep_pending = rp; /* the UI owns it once taken */
+        rp = NULL;
+        sh->rep_err[0] = '\0';
+        sh->seq++;
+        pthread_cond_broadcast(&sh->cv);
+    } else if (r == R_FAIL && wanted) {
+        snprintf(sh->rep_err, sizeof sh->rep_err, "%s", err);
+        sh->rep_want[0] = '\0'; /* no retry: the user taps again */
+        sh->rep_w = sh->rep_h = 0;
+        sh->seq++;
+        pthread_cond_broadcast(&sh->cv);
+    }
+    pthread_mutex_unlock(&sh->mu);
+    double dt = mono_now() - t0;
+    if (r == R_OK && rp) {
+        LOGI("rep: %s arrived after a cancel, dropped", src);
+        replay_free(rp);
+    } else if (r == R_OK) {
+        LOGI("rep: got %s %dx%d, %d frames in %.1f s", src, w, h, c->hdr_n, dt);
+    } else if (r == R_CANCELLED || (r == R_FAIL && !wanted)) {
+        LOGI("rep: %s cancelled after %.1f s", src, dt);
+    } else if (r == R_FAIL) {
+        LOGW("rep: %s error: %s (after %.1f s, no retry)", src, err, dt);
+    }
+    return r == R_STOPPED;
 }
 
 static void *img_thread(void *arg)
@@ -737,10 +933,16 @@ static void *img_thread(void *arg)
     img_ctx *c = arg;
     shared_t *sh = c->sh;
     char src[256], owner[130], err[128];
-    int w, h;
+    int w, h, job;
+    unsigned gen = 0;
 
     LOGI("img: worker start");
-    while (!img_wait_want(c, src, sizeof src, owner, sizeof owner, &w, &h)) {
+    while ((job = img_wait_want(c, src, sizeof src, owner, sizeof owner, &w, &h, &gen)) != JOB_STOP) {
+        if (job == JOB_REP) {
+            if (rep_job(c, src, w, h, gen))
+                break;
+            continue;
+        }
         if (strcmp(src, c->fail_src) != 0) { /* a new src: no backoff */
             c->fail_src[0] = '\0';
             c->backoff = 0;
@@ -796,6 +998,10 @@ static int img_start(net_ctx *n, pthread_t *th)
         c->sh = n->sh;
         snprintf(c->server_url, sizeof c->server_url, "%s", n->cfg.server_url);
         c->rnd = n->rnd ^ 0x9e3779b9u;
+        const curl_version_info_data *vi = curl_version_info(CURLVERSION_NOW);
+        c->gzip = vi && (vi->features & CURL_VERSION_LIBZ);
+        LOGI("rep: libcurl %s, replay strips %s", vi ? vi->version : "?",
+             c->gzip ? "with Accept-Encoding: gzip" : "uncompressed (no libz)");
         if (pthread_create(th, NULL, img_thread, c) == 0)
             return 0;
         free(c);

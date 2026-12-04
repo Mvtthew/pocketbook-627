@@ -8,7 +8,11 @@
  * waits for the next poll and nothing else happens, Wi-Fi goes off and the
  * firmware may suspend (iv_sleepmode(1)) until a hard timer UI_DEEP_LEAD_SEC
  * before the page is due, or a key. Then Wi-Fi comes back, the worker is
- * nudged (it re-checks the due time on BOOTTIME) and fetches. */
+ * nudged (it re-checks the due time on BOOTTIME) and fetches.
+ * Replay (protocol.md *Replay* under `map`): a tap below the header on the
+ * shown map with a replaySrc plays its strip (downloaded by the image
+ * worker, or the one kept from the last time) on the "pbm_replay" timer;
+ * render() is deferred until it ends with a FullUpdate. */
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -23,6 +27,7 @@
 #include "log.h"
 #include "net.h"
 #include "platform.h"
+#include "replay.h"
 #include "shared.h"
 #include "state.h"
 #include "ui.h"
@@ -74,6 +79,14 @@ static int menu_open;
 static double last_render_mono;   /* mono of the last render() that drew */
 static double last_heartbeat;     /* mono of the last heartbeat line (ui_heartbeat_due) */
 
+/* replay */
+static rp_sched rp;               /* RP_IDLE: no replay */
+static pbm_replay *rep_strip;     /* the last strip downloaded (kept for the next tap) */
+static int rep_frame_ms, rep_hold_ms;   /* of the map the replay started on */
+static double rep_t0;             /* mono of the tap */
+static double rep_play_t0;        /* mono of the first frame */
+static int rep_frames;            /* frames drawn in this replay */
+
 /* deep idle */
 static int deep_on;               /* cfg.deep_idle, until turned off for the session */
 static int deep_active;           /* the hard timer is set and iv_sleepmode is 1 */
@@ -107,6 +120,8 @@ static void render(int force_full)
 {
     if (in_background)
         return;   /* EVT_FOREGROUND redraws everything */
+    if (rp.phase != RP_IDLE)
+        return;   /* the replay ends with a render (replay_run, or replay_stop's caller) */
     last_render_mono = mono_now();
     ui_status s;
     s.conn = cur_conn;
@@ -180,10 +195,161 @@ static void page_keep_id(void)
         shared_show_page(&sh, current, cur_page);
 }
 
+/* ---- replay ------------------------------------------------------------ */
+
+static void replay_timer(void);
+
+/* Stop a replay in any phase (a tap, a page key, the menu, show/background):
+ * cancel a download, free the frame buffers. The caller redraws (the screen
+ * still shows a frame or a message). Returns 1 if one was running. */
+static int replay_stop(const char *why)
+{
+    if (rp.phase == RP_IDLE)
+        return 0;
+    LOGI("replay: stopped (%s) after %d frame(s), %.1f s since the tap", why, rep_frames,
+         mono_now() - rep_t0);
+    if (rp.phase == RP_LOADING && net_running)
+        shared_replay_cancel(&sh);
+    rp_stop(&rp);
+    ClearTimer(replay_timer);
+    widgets_replay_end();
+    widgets_touch_image();
+    ui_replay_reset();
+    return 1;
+}
+
+/* Run the scheduler now and arm the timer for its next step. */
+static void replay_run(void)
+{
+    double now = mono_now();
+    if (rp.phase == RP_LOADING) {
+        pbm_replay *got = NULL;
+        char err[128];
+        int r = shared_replay_take(&sh, &got, err, sizeof err, NULL);
+        if (r > 0) {
+            replay_free(rep_strip);
+            rep_strip = got;
+            LOGI("replay: strip %s taken, %d frames %dx%d, %.1f s after the tap", got->src,
+                 got->n, got->w, got->h, now - rep_t0);
+            rp_loaded(&rp, got->n, rep_frame_ms / 1000.0, rep_hold_ms / 1000.0, now);
+        } else if (r < 0) {
+            char msg[160];
+            snprintf(msg, sizeof msg, "Replay failed: %s", err[0] ? err : "error");
+            LOGW("replay: download failed after %.1f s: %s", now - rep_t0, err);
+            rp_error(&rp, now);
+            ui_replay_message(msg);
+        }
+    }
+    rp_phase was = rp.phase;
+    int frame = 0;
+    double next_in = -1;
+    rp_action a = rp_step(&rp, now, &frame, &next_in);
+    switch (a) {
+    case RPA_DRAW:
+        if (frame == 0)
+            rep_play_t0 = now;
+        ui_replay_frame(rep_strip, frame);
+        rep_frames++;
+        break;
+    case RPA_TIMEOUT:
+        LOGW("replay: download timed out after %.0f s", now - rep_t0);
+        if (net_running)
+            shared_replay_cancel(&sh);
+        ui_replay_message("Replay failed: timeout");
+        break;
+    case RPA_FINISH:
+        widgets_replay_end();
+        widgets_touch_image();   /* the map rect is redrawn */
+        ui_replay_reset();
+        if (was == RP_ERROR) {
+            LOGI("replay: error shown, back to the still image");
+            render(0);           /* a partial over the map (and whatever else changed) */
+        } else {
+            LOGI("replay: done, %d frame(s) in %.1f s (%.1f s since the tap), full refresh",
+                 rep_frames, now - rep_play_t0, now - rep_t0);
+            render(1);
+        }
+        break;
+    case RPA_NONE:
+        break;
+    }
+    if (rp.phase == RP_IDLE)
+        return;
+    /* the draw took time: next_in counts from `now` */
+    next_in -= mono_now() - now;
+    if (rp.phase == RP_LOADING && next_in > 0.25)
+        next_in = 0.25;          /* look for the strip 4 times a second */
+    int ms = next_in > 0.01 ? (int)(next_in * 1000.0 + 0.5) : 10;
+    SetWeakTimer("pbm_replay", replay_timer, ms);
+}
+
+static void replay_timer(void)
+{
+    replay_run();
+}
+
+/* A tap below the header: start a replay of the shown map, if it has a
+ * replaySrc. Returns 1 when one started. */
+static int replay_start(void)
+{
+    const widget_t *drawn = NULL;
+    rect r;
+    if (!current || cur_page < 0 || cur_page >= current->n_pages || !ui_image_rect(&drawn, &r)) {
+        LOGI("tap: no map with a replay on the screen");
+        return 0;
+    }
+    /* The drawn copy is stale when only replaySrc changed (no redraw) or a
+     * new src still downloads: take the replay fields from the current state
+     * (the same widget id on the shown page), the size from the drawn map. */
+    const page_t *pg = &current->pages[cur_page];
+    const widget_t *cw = NULL;
+    for (int i = 0; i < pg->n_widgets && !cw; i++)
+        if (strcmp(pg->widgets[i].id, drawn->id) == 0)
+            cw = &pg->widgets[i];
+    if (!cw || cw->kind != W_MAP || !cw->replay_src[0]) {
+        LOGI("tap: no map with a replay on the screen");
+        return 0;
+    }
+    static widget_t tw;   /* the drawn map with the current replay fields */
+    memcpy(&tw, drawn, sizeof tw);
+    memcpy(tw.replay_src, cw->replay_src, sizeof tw.replay_src);
+    tw.replay_frame_ms = cw->replay_frame_ms;
+    tw.replay_hold_ms = cw->replay_hold_ms;
+    const widget_t *w = &tw;
+    rep_t0 = mono_now();
+    rep_frames = 0;
+    rep_play_t0 = 0;
+    rep_frame_ms = w->replay_frame_ms;
+    rep_hold_ms = w->replay_hold_ms;
+    if (rep_strip && strcmp(rep_strip->src, w->replay_src) == 0 && rep_strip->w == w->img_w &&
+        rep_strip->h == w->img_h) {
+        LOGI("replay: start %s (kept strip, %d frames, %d ms each, hold %d ms)", w->replay_src,
+             rep_strip->n, rep_frame_ms, rep_hold_ms);
+        rp_loaded(&rp, rep_strip->n, rep_frame_ms / 1000.0, rep_hold_ms / 1000.0, rep_t0);
+    } else {
+        if (!net_running || shared_replay_request(&sh, w) != 0) {
+            LOGW("replay: cannot request %s", w->replay_src);
+            return 0;
+        }
+        replay_free(rep_strip);   /* out of date: the server has only the current strip */
+        rep_strip = NULL;
+        LOGI("replay: start %s (download, %d ms each, hold %d ms)", w->replay_src,
+             rep_frame_ms, rep_hold_ms);
+        rp_load(&rp, rep_t0);
+        ui_replay_message("Loading replay");
+    }
+    go_fast(FAST_SEC);
+    SetWeakTimer("pbm_replay", replay_timer, 10);
+    return 1;
+}
+
 static void page_turn(int dir)
 {
+    int stopped = replay_stop("page key");
     if (!current || current->n_pages <= 1) {
         LOGD("page turn %+d: %d page(s), ignored", dir, current ? current->n_pages : 0);
+        if (stopped)
+            render(1);   /* back to the still image */
         return;
     }
     cur_page = page_step(cur_page, current->n_pages, dir);
@@ -345,9 +511,10 @@ static int deep_try(double now, int img_coming)
     pthread_mutex_lock(&sh.mu);
     d.worker_waiting = sh.wait_due > 0;
     d.due = sh.wait_due;
-    d.img_busy = sh.img_busy || img_coming;
+    d.img_busy = sh.img_busy || sh.rep_busy || img_coming;
     int untaken = sh.seq != seen_seq;
-    d.ui_busy = menu_open || in_background || now < fast_until || untaken || !current;
+    d.ui_busy = menu_open || in_background || now < fast_until || untaken || !current ||
+                rp.phase != RP_IDLE;
     int ms = ui_deep_idle_ms(&d, &why);
     if (ms > 0)
         sh.net_ok = 0;
@@ -469,9 +636,11 @@ static void tick(void)
         state_free(current);
         current = taken;
         changed = 1;
-        if (cur_page_id[0] && state_find_page(current, cur_page_id) < 0)
+        if (cur_page_id[0] && state_find_page(current, cur_page_id) < 0) {
             LOGI("page '%s' gone, showing %d", cur_page_id,
                  page_follow(current, cur_page_id, cur_page));
+            replay_stop("page gone");   /* the render below is a full one (page change) */
+        }
         cur_page = page_follow(current, cur_page_id, cur_page);
         cur_page_id[0] = '\0';
         page_keep_id();
@@ -531,6 +700,8 @@ static void menu_done(int index)
 
 static void open_menu(void)
 {
+    if (replay_stop("menu"))
+        render(1);
     menu_open = 1;
     OpenMenu(menu_items, MI_REFRESH, ScreenWidth() / 4, HEADER_TAP_Y, menu_done);
 }
@@ -611,13 +782,17 @@ static void on_exit_(void)
     ClearTimer(tick);
     ClearTimer(keep);
     ClearTimer(deep_reconnect);
+    ClearTimer(replay_timer);
+    rp_stop(&rp);
     if (net_running) {
         double t = mono_now();
         net_stop(&sh, worker);
         net_running = 0;
         LOGI("worker stopped in %.2f s", mono_now() - t);
     }
-    shared_destroy(&sh);   /* frees an untaken pending state */
+    shared_destroy(&sh);   /* frees an untaken pending state and strip */
+    replay_free(rep_strip);
+    rep_strip = NULL;
     state_free(current);
     current = NULL;
     ui_close();
@@ -681,6 +856,7 @@ static int handler(int type, int par1, int par2)
     case EVT_FOREGROUND:
         LOGI("%s", type == EVT_SHOW ? "EVT_SHOW" : "EVT_FOREGROUND");
         in_background = 0;
+        replay_stop(type == EVT_SHOW ? "show" : "foreground");
         plat_screen_check(type == EVT_SHOW ? "show" : "foreground");
         battery_poll();
         render(1);
@@ -695,6 +871,7 @@ static int handler(int type, int par1, int par2)
         return 1;
     case EVT_BACKGROUND:
         LOGI("EVT_BACKGROUND");
+        replay_stop("background");
         in_background = 1;
         return 1;
     case EVT_KEYPRESS:
@@ -707,12 +884,16 @@ static int handler(int type, int par1, int par2)
         LOGI("key ev=%d code=%d (0x%x)", type, par1, par1);   /* logged only; EVT_KEYPRESS acts */
         return 0;
     case EVT_POINTERUP:
-        LOGD("tap %d,%d", par1, par2);
+        LOGI("tap %d,%d", par1, par2);
         if (par2 < HEADER_TAP_Y) {
             open_menu();
             return 1;
         }
-        return 0;
+        if (replay_stop("tap")) {
+            render(1);   /* back to the still image */
+            return 1;
+        }
+        return replay_start();
     }
     return 0;
 }

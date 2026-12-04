@@ -54,6 +54,9 @@ export const FIELD_TYPES = {
   src: ["map"],
   width: ["map"],
   height: ["map"],
+  replaySrc: ["map"],
+  replayFrameMs: ["map"],
+  replayHoldMs: ["map"],
 } as const satisfies Record<string, readonly WidgetType[]>;
 
 /** True if the type-specific patch field `key` applies to widgets of `type`. */
@@ -150,6 +153,12 @@ export interface MapWidget extends WidgetBase {
   src?: string;
   width: number;
   height: number;
+  /** e.g. "/api/radar/replay.gray?v=<16 hex>"; absent while there is no replay (fewer than 2 frames). */
+  replaySrc?: string;
+  /** How long each replay frame is shown, ms (the device clamps it). */
+  replayFrameMs?: number;
+  /** How long the last replay frame is held, ms (the device clamps it). */
+  replayHoldMs?: number;
 }
 
 export type Widget = TileWidget | LineWidget | BarWidget | DonutWidget | WeatherWidget | MapWidget;
@@ -209,6 +218,11 @@ export interface WidgetPatch {
   /** map: cut to 1-1024. */
   width?: number;
   height?: number;
+  /** map: empty string or null removes it. */
+  replaySrc?: string | null;
+  /** map: an integer >= 0 (ms); anything else (or null) removes it. */
+  replayFrameMs?: number | null;
+  replayHoldMs?: number | null;
 }
 
 export interface PageSpec {
@@ -239,7 +253,7 @@ export function toAsciiJson(value: unknown): string {
 const WIDGET_KEYS = [
   "type", "id", "title", "w", "h", "value", "unit", "description", "series", "labels",
   "segments", "min", "max", "legend", "icon", "night", "condition", "facts", "marks", "now",
-  "src", "width", "height", "status", "detail", "updatedAt",
+  "src", "width", "height", "replaySrc", "replayFrameMs", "replayHoldMs", "status", "detail", "updatedAt",
 ] as const;
 
 /** Every field any widget type can hold, used internally while patching. */
@@ -362,10 +376,18 @@ function applyPatch(w: AnyWidget, patch: WidgetPatch): void {
     else delete w.now;
   }
   // map
-  if ("src" in patch && fieldApplies("src", w.type)) {
-    const v = patch.src;
-    if (typeof v === "string" && v !== "") w.src = v;
-    else delete w.src;
+  for (const key of ["src", "replaySrc"] as const) {
+    if (!(key in patch) || !fieldApplies(key, w.type)) continue;
+    const v = patch[key];
+    if (typeof v === "string" && v !== "") w[key] = v;
+    else delete w[key];
+  }
+  // Replay timing: kept as sent (the device clamps it, docs/protocol.md).
+  for (const key of ["replayFrameMs", "replayHoldMs"] as const) {
+    if (!(key in patch) || !fieldApplies(key, w.type)) continue;
+    const v = patch[key];
+    if (typeof v === "number" && Number.isInteger(v) && v >= 0) w[key] = v;
+    else delete w[key];
   }
   // Each side is clamped here; width × height <= maxImageBytes is checked by
   // loadConfig (MAP_WIDTH/MAP_HEIGHT), since map widgets are set only by the

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { createHash } from "node:crypto";
 import http from "node:http";
-import { createServer, type MapImage } from "../src/server.js";
+import { gunzipSync, gzipSync } from "node:zlib";
+import { createServer, type MapImage, type ReplayStrip, type ServerOptions } from "../src/server.js";
 import { Store } from "../src/state.js";
 import { startHarness, type Harness } from "./helpers.js";
 
@@ -214,25 +215,30 @@ function rawRequest(url: string, method: string, headers: http.OutgoingHttpHeade
   });
 }
 
-describe("GET /api/map.gray", () => {
+const GRAY_IMAGES = [
+  { path: "/api/map.gray", option: "mapImage", what: "map" },
+  { path: "/api/radar.gray", option: "radarImage", what: "radar" },
+] as const;
+
+for (const { path, option, what } of GRAY_IMAGES) describe(`GET ${path}`, () => {
   let h: Harness;
   let image: MapImage | undefined;
   before(async () => {
-    h = await startHarness({ mapImage: () => image });
+    h = await startHarness({ [option]: () => image });
   });
   after(() => h.close());
 
   test("503 with Retry-After: 30 before the first image", async () => {
     image = undefined;
-    const res = await fetch(`${h.base}/api/map.gray`);
+    const res = await fetch(`${h.base}${path}`);
     assert.equal(res.status, 503);
     assert.equal(res.headers.get("retry-after"), "30");
-    assert.deepEqual(await json(res), { error: "map not ready" });
+    assert.deepEqual(await json(res), { error: `${what} not ready` });
   });
 
   test("200: raw gray bytes with the protocol headers, never compressed", async () => {
     image = makeImage(10, 7, 0x88);
-    const res = await rawRequest(`${h.base}/api/map.gray`, "GET", { "Accept-Encoding": "gzip, deflate, br" });
+    const res = await rawRequest(`${h.base}${path}`, "GET", { "Accept-Encoding": "gzip, deflate, br" });
     assert.equal(res.status, 200);
     assert.equal(res.headers["content-type"], "application/octet-stream");
     assert.equal(res.headers["content-length"], "70");
@@ -248,7 +254,7 @@ describe("GET /api/map.gray", () => {
 
   test("the query is ignored: ?v=junk still returns the current image", async () => {
     image = makeImage(4, 3, 0x11);
-    const res = await fetch(`${h.base}/api/map.gray?v=junk`);
+    const res = await fetch(`${h.base}${path}?v=junk`);
     assert.equal(res.status, 200);
     assert.equal(res.headers.get("etag"), `"${image.hash}"`);
     assert.equal((await res.arrayBuffer()).byteLength, 12);
@@ -258,13 +264,13 @@ describe("GET /api/map.gray", () => {
     image = makeImage(4, 3, 0x22);
     const etag = `"${image.hash}"`;
     for (const inm of [etag, `W/${etag}`, `"other", ${etag}`, "*"]) {
-      const res = await rawRequest(`${h.base}/api/map.gray`, "GET", { "If-None-Match": inm });
+      const res = await rawRequest(`${h.base}${path}`, "GET", { "If-None-Match": inm });
       assert.equal(res.status, 304, inm);
       assert.equal(res.headers.etag, etag);
       assert.equal(res.body.length, 0);
     }
     image = makeImage(4, 3, 0x33);
-    const res = await rawRequest(`${h.base}/api/map.gray`, "GET", { "If-None-Match": etag });
+    const res = await rawRequest(`${h.base}${path}`, "GET", { "If-None-Match": etag });
     assert.equal(res.status, 200);
     assert.equal(res.headers.etag, `"${image.hash}"`);
     assert.equal(res.body.length, 12);
@@ -272,7 +278,7 @@ describe("GET /api/map.gray", () => {
 
   test("HEAD: same headers, no body", async () => {
     image = makeImage(6, 5, 0x44);
-    const res = await rawRequest(`${h.base}/api/map.gray`, "HEAD");
+    const res = await rawRequest(`${h.base}${path}`, "HEAD");
     assert.equal(res.status, 200);
     assert.equal(res.headers["content-length"], "30");
     assert.equal(res.headers["content-type"], "application/octet-stream");
@@ -284,17 +290,29 @@ describe("GET /api/map.gray", () => {
 
   test("other methods: 405 with Allow: GET, HEAD", async () => {
     for (const method of ["POST", "PUT", "DELETE"]) {
-      const res = await fetch(`${h.base}/api/map.gray`, { method });
+      const res = await fetch(`${h.base}${path}`, { method });
       assert.equal(res.status, 405, method);
       assert.equal(res.headers.get("allow"), "GET, HEAD");
       await res.arrayBuffer();
     }
   });
+});
+
+describe("POST to server-written widgets", () => {
+  let h: Harness;
+  before(async () => {
+    h = await startHarness();
+  });
+  after(() => h.close());
 
   test("POST type weather or map is 400; POST to an existing weather or map widget is 400", async () => {
     h.store.update({
       wx: { type: "weather", page: "weather", value: "1" },
       mp: { type: "map", page: "map", width: 4, height: 3, src: "/api/map.gray?v=0123456789abcdef" },
+      radar: {
+        type: "map", page: "radar", width: 4, height: 3, src: "/api/radar.gray?v=0123456789abcdef",
+        replaySrc: "/api/radar/replay.gray?v=0123456789abcdef", replayFrameMs: 1000, replayHoldMs: 2000,
+      },
     });
     const v0 = h.store.getVersion();
     for (const type of ["weather", "map"]) {
@@ -302,7 +320,7 @@ describe("GET /api/map.gray", () => {
       assert.equal(res.status, 400, type);
       assert.match((await json(res)).error, /type must be one of tile, line, bar, donut/);
     }
-    for (const id of ["wx", "mp"]) {
+    for (const id of ["wx", "mp", "radar"]) {
       const res = await fetch(`${h.base}/api/tiles/${id}`, { method: "POST", body: JSON.stringify({ title: "hijack" }) });
       assert.equal(res.status, 400, id);
       assert.deepEqual(await json(res), { error: `widget ${id} is managed by the server` });
@@ -313,17 +331,166 @@ describe("GET /api/map.gray", () => {
   });
 });
 
-describe("GET /api/map.gray without the map", () => {
+describe("map, radar and replay off", () => {
   test("404 when the option is missing or returns off", async () => {
-    for (const opts of [{}, { mapImage: () => "off" as const }]) {
+    const cases: [string, ServerOptions][] = [
+      ["/api/map.gray", {}],
+      ["/api/map.gray", { mapImage: () => "off" }],
+      ["/api/radar.gray", {}],
+      ["/api/radar.gray", { radarImage: () => "off" }],
+      ["/api/radar/replay.gray", {}],
+      ["/api/radar/replay.gray", { replay: () => "off" }],
+    ];
+    for (const [path, opts] of cases) {
       const h = await startHarness(opts);
       try {
-        const res = await fetch(`${h.base}/api/map.gray`);
-        assert.equal(res.status, 404);
+        const res = await fetch(`${h.base}${path}`);
+        assert.equal(res.status, 404, path);
         assert.deepEqual(await json(res), { error: "not found" });
       } finally {
         await h.close();
       }
+    }
+  });
+
+  test("each image has its own option: a map image does not answer /api/radar.gray", async () => {
+    const h = await startHarness({ mapImage: () => makeImage(4, 3, 0x11), radarImage: () => undefined });
+    try {
+      assert.equal((await fetch(`${h.base}/api/map.gray`)).status, 200);
+      const res = await fetch(`${h.base}/api/radar.gray`);
+      assert.equal(res.status, 503);
+      assert.deepEqual(await json(res), { error: "radar not ready" });
+    } finally {
+      await h.close();
+    }
+  });
+});
+
+/** A strip of `count` frames of w × h, frame k filled with nibble k & 15 (odd w × h: last low nibble 0). */
+function makeStrip(width: number, height: number, count: number): ReplayStrip {
+  const frameBytes = Math.ceil((width * height) / 2);
+  const body = Buffer.alloc(count * frameBytes);
+  for (let k = 0; k < count; k++) {
+    const n = k & 15;
+    body.fill((n << 4) | n, k * frameBytes, (k + 1) * frameBytes);
+    if ((width * height) % 2 === 1) body[(k + 1) * frameBytes - 1] = n << 4;
+  }
+  const hash = createHash("sha256").update(body).digest("hex").slice(0, 16);
+  return { body, gzip: gzipSync(body), hash, count, width, height };
+}
+
+describe("GET /api/radar/replay.gray", () => {
+  let h: Harness;
+  let strip: ReplayStrip | undefined;
+  before(async () => {
+    h = await startHarness({ replay: () => strip });
+  });
+  after(() => h.close());
+  const url = () => `${h.base}/api/radar/replay.gray`;
+
+  test("503 with Retry-After: 30 while there is no strip", async () => {
+    strip = undefined;
+    const res = await fetch(url());
+    assert.equal(res.status, 503);
+    assert.equal(res.headers.get("retry-after"), "30");
+    assert.deepEqual(await json(res), { error: "replay not ready" });
+  });
+
+  test("200 without Accept-Encoding: raw gray4 body with the protocol headers", async () => {
+    strip = makeStrip(7, 5, 3); // odd w x h: 18 bytes per frame
+    const res = await rawRequest(url(), "GET");
+    assert.equal(res.status, 200);
+    assert.equal(res.headers["content-type"], "application/octet-stream");
+    assert.equal(res.headers["content-length"], String(3 * 18));
+    assert.equal(res.headers.etag, `"${strip.hash}"`);
+    assert.match(res.headers.etag!, /^"[0-9a-f]{16}"$/);
+    assert.equal(res.headers["x-image-width"], "7");
+    assert.equal(res.headers["x-image-height"], "5");
+    assert.equal(res.headers["x-frame-count"], "3");
+    assert.equal(res.headers["x-frame-format"], "gray4");
+    assert.equal(res.headers["cache-control"], "no-cache");
+    assert.equal(res.headers.vary, "Accept-Encoding");
+    assert.equal(res.headers["content-encoding"], undefined);
+    assert.ok(res.body.equals(strip.body));
+  });
+
+  test("gzip only when Accept-Encoding contains gzip; gunzip gives the raw body", async () => {
+    strip = makeStrip(40, 30, 4);
+    for (const ae of ["gzip", "deflate, gzip;q=1.0, br", "x-gzip-ish gzip"]) {
+      const res = await rawRequest(url(), "GET", { "Accept-Encoding": ae });
+      assert.equal(res.status, 200, ae);
+      assert.equal(res.headers["content-encoding"], "gzip", ae);
+      assert.equal(res.headers["content-length"], String(strip.gzip.length), ae);
+      assert.equal(res.headers.vary, "Accept-Encoding");
+      assert.equal(res.headers.etag, `"${strip.hash}"`);
+      assert.ok(gunzipSync(res.body).equals(strip.body), ae);
+    }
+    for (const ae of ["deflate, br", "identity", "gzipped"]) {
+      const res = await rawRequest(url(), "GET", { "Accept-Encoding": ae });
+      assert.equal(res.headers["content-encoding"], undefined, ae);
+      assert.equal(res.headers["content-length"], String(4 * 600), ae);
+      assert.ok(res.body.equals(strip.body), ae);
+    }
+  });
+
+  test("the query is ignored: ?v=junk still returns the current strip", async () => {
+    strip = makeStrip(4, 3, 2);
+    const res = await fetch(`${url()}?v=junk`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("etag"), `"${strip.hash}"`);
+  });
+
+  test("304 on a matching If-None-Match (strong, weak, *); 200 once the strip changes", async () => {
+    strip = makeStrip(4, 3, 2);
+    const etag = `"${strip.hash}"`;
+    for (const inm of [etag, `W/${etag}`, `"other", ${etag}`, "*"]) {
+      const res = await rawRequest(url(), "GET", { "If-None-Match": inm, "Accept-Encoding": "gzip" });
+      assert.equal(res.status, 304, inm);
+      assert.equal(res.headers.etag, etag);
+      assert.equal(res.body.length, 0);
+    }
+    strip = makeStrip(4, 3, 3);
+    const res = await rawRequest(url(), "GET", { "If-None-Match": etag });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.etag, `"${strip.hash}"`);
+    assert.equal(res.body.length, 18);
+  });
+
+  test("HEAD: same headers, no body (raw and gzip)", async () => {
+    strip = makeStrip(6, 5, 2);
+    let res = await rawRequest(url(), "HEAD");
+    assert.equal(res.status, 200);
+    assert.equal(res.headers["content-length"], "30");
+    assert.equal(res.headers["x-frame-count"], "2");
+    assert.equal(res.headers["x-frame-format"], "gray4");
+    assert.equal(res.headers.etag, `"${strip.hash}"`);
+    assert.equal(res.body.length, 0);
+    res = await rawRequest(url(), "HEAD", { "Accept-Encoding": "gzip" });
+    assert.equal(res.headers["content-encoding"], "gzip");
+    assert.equal(res.headers["content-length"], String(strip.gzip.length));
+    assert.equal(res.body.length, 0);
+  });
+
+  test("a strip with a wrong size or frame count is not served (503)", async () => {
+    const good = makeStrip(4, 3, 2);
+    for (const bad of [
+      { ...good, body: good.body.subarray(1) },
+      { ...makeStrip(4, 3, 1) },
+      { ...makeStrip(2, 1, 25) },
+    ]) {
+      strip = bad;
+      const res = await fetch(url());
+      assert.equal(res.status, 503);
+      assert.deepEqual(await json(res), { error: "replay not ready" });
+    }
+  });
+
+  test("other methods: 405 with Allow: GET, HEAD", async () => {
+    for (const method of ["POST", "PUT", "DELETE"]) {
+      const res = await fetch(url(), { method });
+      assert.equal(res.status, 405, method);
+      assert.equal(res.headers.get("allow"), "GET, HEAD");
+      await res.arrayBuffer();
     }
   });
 });

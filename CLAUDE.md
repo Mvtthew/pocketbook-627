@@ -29,7 +29,7 @@ A native InkView app for a PocketBook Touch Lux 4 (PB627, firmware U627.6.5.x, 7
 - `w`/`h` are spans in cells (missing/<1 = 1, cut to the grid). `layout_flow` places widgets in order at the first free spot from the previous one; it never moves backwards.
 - The first widget that does not fit and all after it are not drawn; the footer shows "+N more".
 - A v1 document (root `tiles`, no `pages`) is still parsed as one page `main` of 1x1 tiles.
-- Pages may carry `refreshSec` (overview 60, trends 300, weather 900, map 900). The device period is `refreshSec`, or `poll_interval_sec` (300) when it is missing, kept between `refresh_min_sec` (30) and 86400. SSE was removed on purpose (power); do not add it back.
+- Pages may carry `refreshSec` (overview 60, trends 300, weather 900, map 900, radar 300). The device period is `refreshSec`, or `poll_interval_sec` (300) when it is missing, kept between `refresh_min_sec` (30) and 86400. SSE was removed on purpose (power); do not add it back.
 - Chart grays come from `chart_shade` (palette by index or `shade` 0–15). Never use `PartialUpdateBW` or `DynamicUpdate`.
 
 ## Adding a widget type

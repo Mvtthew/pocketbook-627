@@ -5,6 +5,8 @@
 #include <time.h>
 #include "config.h"
 #include "state.h"
+#include "layout.h"   /* rect */
+#include "replay.h"
 #include "shared.h"   /* conn_state */
 
 typedef struct {
@@ -31,6 +33,23 @@ void ui_init(const pbm_config *cfg);
  * ui_batt_redraw_due step; a map widget whose src changed but still shows
  * the cached image waits for the new image. st may be NULL (no data yet). */
 void ui_render(const dash_state *st, const ui_status *s, int force_full);
+
+/* Replay (protocol.md *Replay* under `map`). The shown map: the copy of
+ * the img_main map widget drawn as the cached image in the last pushed
+ * frame (*w, valid until the next ui_render) and its cell rect. Returns 0
+ * when no such map is on the screen. w may be NULL. */
+int ui_image_rect(const widget_t **w, rect *out);
+/* Draw replay frame i of r over the shown map and push the changed box
+ * with one gray PartialUpdate (none when nothing changed). A message box
+ * still on the screen is pushed along; frame 0 of a map with a badge
+ * pushes the whole image (the frame has no badge). */
+void ui_replay_frame(const pbm_replay *r, int i);
+/* A white box with a black border and msg (24 px) centred low on the shown
+ * map, pushed with a PartialUpdate. Every message uses the same box, so a
+ * new one covers the old. */
+void ui_replay_message(const char *msg);
+/* The replay is over: forget the message box (the caller redraws). */
+void ui_replay_reset(void);
 
 /* Close fonts. */
 void ui_close(void);

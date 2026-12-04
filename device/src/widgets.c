@@ -53,6 +53,7 @@ static struct {
     char err[128];
     int body_shown;      /* the last img_main map drawn showed text, not the image */
     unsigned gen;
+    unsigned drawn_gen;  /* gen when map_draw last drew it into the buffer */
 } img;
 
 static ifont *open_font(const char *name, const char *fallback, int size)
@@ -99,6 +100,41 @@ static void image_drop(void)
     img.w = img.h = 0;
 }
 
+/* An 8 bpp w x h bitmap for DrawBitmap: NewBitmap8, or built by hand when
+ * that fails or returns another size (NewBitmap8 once gave 91x107 for 92x108
+ * on the device; inkview.h: width, height, depth, scanline as unsigned
+ * short, then data[]). One malloc'd block: free() it. *path (may be NULL)
+ * gets 0 NewBitmap8, 1 by hand, 2 out of memory (NULL). */
+static ibitmap *bitmap8_new(int w, int h, int *path)
+{
+    static int warned;
+    int p = 0;
+    ibitmap *bm = NewBitmap8(w, h);
+    if (bm && (bm->width != w || bm->height != h || bm->depth != 8 || bm->scanline < w)) {
+        if (!warned)
+            LOGW("img: NewBitmap8(%d,%d) gave %dx%d depth %d scanline %d, building by hand",
+                 w, h, bm->width, bm->height, bm->depth, bm->scanline);
+        warned = 1;
+        free(bm);
+        bm = NULL;
+    }
+    if (!bm) {
+        p = 1;
+        bm = malloc(sizeof(ibitmap) + (size_t)w * (size_t)h);
+        if (bm) {
+            bm->width = (unsigned short)w;
+            bm->height = (unsigned short)h;
+            bm->depth = 8;
+            bm->scanline = (unsigned short)w;
+        } else {
+            p = 2;
+        }
+    }
+    if (path)
+        *path = p;
+    return bm;
+}
+
 void widgets_set_image(pbm_image *im)
 {
     if (!im)
@@ -115,32 +151,9 @@ void widgets_set_image(pbm_image *im)
     img.w = im->w;
     img.h = im->h;
 
-    /* NewBitmap8 once gave 91x107 for 92x108 on the device, so a wrong
-     * size or NULL falls back to an ibitmap built by hand (inkview.h:
-     * width, height, depth, scanline as unsigned short, then data[]). */
     static int logged_path = -1;      /* 0 NewBitmap8, 1 by hand, 2 runs */
     int path = 0;
-    ibitmap *bm = NewBitmap8(im->w, im->h);
-    if (bm && (bm->width != im->w || bm->height != im->h || bm->depth != 8 ||
-               bm->scanline < im->w)) {
-        if (logged_path != 1)
-            LOGW("img: NewBitmap8(%d,%d) gave %dx%d depth %d scanline %d, building by hand",
-                 im->w, im->h, bm->width, bm->height, bm->depth, bm->scanline);
-        free(bm);
-        bm = NULL;
-    }
-    if (!bm) {
-        path = 1;
-        bm = malloc(sizeof(ibitmap) + (size_t)im->w * (size_t)im->h);
-        if (bm) {
-            bm->width = (unsigned short)im->w;
-            bm->height = (unsigned short)im->h;
-            bm->depth = 8;
-            bm->scanline = (unsigned short)im->w;
-        } else {
-            path = 2;
-        }
-    }
+    ibitmap *bm = bitmap8_new(im->w, im->h, &path);
     if (path != logged_path) {
         static const char *const names[] = { "NewBitmap8", "ibitmap by hand",
                                              "line runs (out of memory)" };
@@ -187,6 +200,7 @@ void widgets_close(void)
         *all[i] = NULL;
     }
     image_drop();
+    widgets_replay_end();
     img.err[0] = '\0';
 }
 
@@ -883,17 +897,142 @@ static int map_draw(const widget_t *w, rect r)
     if (w->status != ST_OK)
         badge_draw(w, r, 1);
     img.body_shown = 0;
+    img.drawn_gen = img.gen;
     return 1;
 }
 
 int widgets_map_same_look(const widget_t *a, const widget_t *b)
 {
-    if (!map_shows_image(a) || !map_shows_image(b) || strcmp(a->src, b->src) == 0)
+    if (!map_shows_image(a) || !map_shows_image(b))
         return 0;
-    widget_t t;   /* a with b's src: the rest must be byte-equal (calloc rule) */
+    /* a with b's src and replay fields: the rest must be byte-equal (calloc
+     * rule). The replay fields are not drawn; a src change waits for the
+     * new image. */
+    widget_t t;
     memcpy(&t, a, sizeof t);
     memcpy(t.src, b->src, sizeof t.src);
+    memcpy(t.replay_src, b->replay_src, sizeof t.replay_src);
+    t.replay_frame_ms = b->replay_frame_ms;
+    t.replay_hold_ms = b->replay_hold_ms;
     return widget_equal(&t, b);
+}
+
+int widgets_map_shows_image(const widget_t *w)
+{
+    return w && map_shows_image(w);
+}
+
+/* ---- replay ---------------------------------------------------------- */
+
+/* The frame being played: cur (unpacked now) and prev (on the screen),
+ * w*h bytes each, and an 8 bpp bitmap holding cur for DrawBitmap (NULL:
+ * drawn as runs). */
+static struct {
+    ibitmap *bm;
+    unsigned char *cur, *prev;
+    int w, h;
+    int have_prev;
+} rep;
+
+void widgets_replay_end(void)
+{
+    free(rep.bm);
+    free(rep.cur);
+    free(rep.prev);
+    memset(&rep, 0, sizeof rep);
+}
+
+void widgets_touch_image(void)
+{
+    img.gen++;
+}
+
+/* The box x,y,bw,bh of px (row stride `stride`) as runs of equal gray at
+ * (ox, oy); white is drawn too (the area is not cleared). */
+static void px_runs(const unsigned char *px, int stride, int x, int y, int bw, int bh,
+                    int ox, int oy)
+{
+    for (int j = y; j < y + bh; j++) {
+        const unsigned char *row = px + (size_t)j * stride;
+        int x0 = x;
+        for (int i = x + 1; i <= x + bw; i++)
+            if (i == x + bw || row[i] != row[x0]) {
+                DrawLine(ox + x0, oy + j, ox + i - 1, oy + j, row[x0] * 0x010101);
+                x0 = i;
+            }
+    }
+}
+
+int widgets_replay_draw(const pbm_replay *r, int i, rect at, int *dx, int *dy, int *dw, int *dh)
+{
+    if (!r || !r->data || i < 0 || i >= r->n || !img_dims_ok(r->w, r->h) || at.w <= 0 ||
+        at.h <= 0)
+        return 0;
+    if (rep.cur && (rep.w != r->w || rep.h != r->h))
+        widgets_replay_end();
+    if (!rep.cur) {
+        size_t n = (size_t)r->w * (size_t)r->h;
+        rep.cur = malloc(n);
+        rep.prev = malloc(n);
+        if (!rep.cur || !rep.prev) {
+            LOGW("replay: out of memory for %dx%d frames", r->w, r->h);
+            widgets_replay_end();
+            return 0;
+        }
+        rep.w = r->w;
+        rep.h = r->h;
+        int path;
+        rep.bm = bitmap8_new(r->w, r->h, &path);
+        static const char *const names[] = { "NewBitmap8", "ibitmap by hand",
+                                             "line runs (out of memory)" };
+        LOGI("replay: %dx%d frames drawn with %s", r->w, r->h, names[path]);
+    }
+    replay_unpack(r, i, rep.cur, r->w);
+
+    /* compare with the frame on the screen: the previous one, or for the
+     * first the still image when it has the same size and stride and is the
+     * one on the screen (a still that arrived while the replay loaded was
+     * not drawn: render() waits for the replay, so push the whole frame) */
+    const unsigned char *ref = NULL;
+    if (rep.have_prev)
+        ref = rep.prev;
+    else if (img.drawn_gen == img.gen && img.w == r->w && img.h == r->h) {
+        if (img.bm && img.bm->scanline == r->w)
+            ref = img.bm->data;
+        else if (!img.bm && img.px)
+            ref = img.px;
+    }
+    int x = 0, y = 0, bw = r->w, bh = r->h;
+    int changed = ref ? replay_diff_bbox(ref, rep.cur, r->w, r->h, r->w, &x, &y, &bw, &bh) : 1;
+    /* cut to the widget rect (the frame is drawn at its top-left) */
+    if (changed) {
+        if (x + bw > at.w)
+            bw = at.w - x;
+        if (y + bh > at.h)
+            bh = at.h - y;
+        changed = bw > 0 && bh > 0;
+    }
+    if (changed) {
+        if (rep.bm && r->w <= at.w && r->h <= at.h) {
+            for (int j = 0; j < r->h; j++)
+                memcpy(rep.bm->data + (size_t)j * rep.bm->scanline,
+                       rep.cur + (size_t)j * r->w, (size_t)r->w);
+            DrawBitmap(at.x, at.y, rep.bm);
+        } else {
+            px_runs(rep.cur, r->w, x, y, bw, bh, at.x, at.y);
+        }
+    }
+    unsigned char *t = rep.prev;   /* cur is on the screen now */
+    rep.prev = rep.cur;
+    rep.cur = t;
+    rep.have_prev = 1;
+    if (!changed)
+        return 0;
+    *dx = at.x + x;
+    *dy = at.y + y;
+    *dw = bw;
+    *dh = bh;
+    return 1;
 }
 
 static void map_body(const widget_t *w, rect r, int top)

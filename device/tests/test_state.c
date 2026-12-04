@@ -1,6 +1,7 @@
 /* test_state.c: state_parse (v2 pages, v1 tiles), widget_equal,
  * state_find_page, page_step, page_follow, weather/map, state_find_image,
- * page refreshSec, state_find_image_on_page. */
+ * page refreshSec, state_find_image_on_page, map replaySrc/replayFrameMs/
+ * replayHoldMs. */
 #include "../src/state.h"
 #include "../src/image.h"
 #include "testutil.h"
@@ -1067,6 +1068,107 @@ static void test_equal_wx_map(void)
     state_free(c);
 }
 
+static void test_replay_fields(void)
+{
+    char err[128];
+    char src256[257];
+    memset(src256, 'r', sizeof src256 - 1);
+    src256[0] = '/';
+    src256[256] = '\0';
+    char src255[256];
+    memset(src255, 's', sizeof src255 - 1);
+    src255[0] = '/';
+    src255[255] = '\0';
+    char *doc = malloc(4096);
+    CHECK(doc != NULL);
+    if (!doc)
+        return;
+    snprintf(doc, 4096,
+             "{\"pages\":[{\"id\":\"r\",\"widgets\":["
+             /* 0: all set */
+             "{\"id\":\"a\",\"type\":\"map\",\"src\":\"/s\",\"width\":10,\"height\":10,"
+             "\"replaySrc\":\"/api/radar/replay.gray?v=8c41\",\"replayFrameMs\":700,\"replayHoldMs\":0},"
+             /* 1: missing: defaults */
+             "{\"id\":\"b\",\"type\":\"map\",\"src\":\"/s\"},"
+             /* 2: 256 bytes ignored; clamped low */
+             "{\"id\":\"c\",\"type\":\"map\",\"replaySrc\":\"%s\",\"replayFrameMs\":10,\"replayHoldMs\":-5},"
+             /* 3: no leading '/'; clamped high */
+             "{\"id\":\"d\",\"type\":\"map\",\"replaySrc\":\"api/x\",\"replayFrameMs\":99999,\"replayHoldMs\":1e300},"
+             /* 4: 255 bytes kept; 0 frame ms = default; not integers = default */
+             "{\"id\":\"e\",\"type\":\"map\",\"replaySrc\":\"%s\",\"replayFrameMs\":0,\"replayHoldMs\":1.5},"
+             /* 5: strings, fractions: defaults; replaySrc not a string */
+             "{\"id\":\"f\",\"type\":\"map\",\"replaySrc\":7,\"replayFrameMs\":\"500\",\"replayHoldMs\":\"1\"},"
+             "{\"id\":\"g\",\"type\":\"map\",\"replayFrameMs\":300.25,\"replayHoldMs\":-1e300},"
+             /* 7: ignored on a tile */
+             "{\"id\":\"t\",\"type\":\"tile\",\"replaySrc\":\"/x\",\"replayFrameMs\":700,\"replayHoldMs\":5}"
+             "]}]}", src256, src255);
+    dash_state *s = parse(doc, err, sizeof err);
+    free(doc);
+    CHECK(s != NULL);
+    if (!s)
+        return;
+    const widget_t *w = s->pages[0].widgets;
+    CHECK_INT(s->pages[0].n_widgets, 8);
+    CHECK_STR(w[0].replay_src, "/api/radar/replay.gray?v=8c41");
+    CHECK_INT(w[0].replay_frame_ms, 700);
+    CHECK_INT(w[0].replay_hold_ms, 0);
+    CHECK_STR(w[1].replay_src, "");
+    CHECK_INT(w[1].replay_frame_ms, 1000);
+    CHECK_INT(w[1].replay_hold_ms, 2000);
+    CHECK_STR(w[2].replay_src, "");                /* 256 bytes: ignored, not cut */
+    CHECK_INT(w[2].replay_frame_ms, 250);
+    CHECK_INT(w[2].replay_hold_ms, 0);
+    CHECK_STR(w[3].replay_src, "");                /* no leading '/' */
+    CHECK_INT(w[3].replay_frame_ms, 5000);
+    CHECK_INT(w[3].replay_hold_ms, 10000);
+    CHECK_STR(w[4].replay_src, src255);            /* 255 bytes: kept */
+    CHECK_INT(w[4].replay_frame_ms, 1000);
+    CHECK_INT(w[4].replay_hold_ms, 2000);
+    CHECK_STR(w[5].replay_src, "");
+    CHECK_INT(w[5].replay_frame_ms, 1000);
+    CHECK_INT(w[5].replay_hold_ms, 2000);
+    CHECK_INT(w[6].replay_frame_ms, 1000);
+    CHECK_INT(w[6].replay_hold_ms, 0);
+    CHECK_INT(w[7].kind, W_TILE);
+    CHECK_STR(w[7].replay_src, "");
+    CHECK_INT(w[7].replay_frame_ms, 0);
+    CHECK_INT(w[7].replay_hold_ms, 0);
+    state_free(s);
+
+    /* widget_equal sees each replay field */
+    const char *base = "{\"pages\":[{\"id\":\"p\",\"widgets\":[{\"id\":\"m\",\"type\":\"map\","
+                       "\"src\":\"/s\",\"width\":10,\"height\":10%s}]}]}";
+    const char *extra[] = {
+        ",\"replaySrc\":\"/r?v=1\"",
+        ",\"replaySrc\":\"/r?v=2\"",
+        ",\"replaySrc\":\"/r?v=1\",\"replayFrameMs\":500",
+        ",\"replaySrc\":\"/r?v=1\",\"replayHoldMs\":500",
+        "",
+    };
+    enum { NX = sizeof extra / sizeof extra[0] };
+    dash_state *d[NX], *again;
+    char buf[512];
+    for (int i = 0; i < NX; i++) {
+        snprintf(buf, sizeof buf, base, extra[i]);
+        d[i] = parse(buf, err, sizeof err);
+        CHECK(d[i] != NULL);
+    }
+    snprintf(buf, sizeof buf, base, extra[0]);
+    again = parse(buf, err, sizeof err);
+    CHECK(again != NULL);
+    int ok = again != NULL;
+    for (int i = 0; i < NX; i++)
+        ok = ok && d[i];
+    if (ok) {
+        CHECK(widget_equal(&d[0]->pages[0].widgets[0], &again->pages[0].widgets[0]));
+        for (int i = 1; i < NX; i++)
+            CHECK(!widget_equal(&d[0]->pages[0].widgets[0], &d[i]->pages[0].widgets[0]));
+    }
+    for (int i = 0; i < NX; i++)
+        state_free(d[i]);
+    state_free(again);
+}
+
 int main(void)
 {
     test_example();
@@ -1092,5 +1194,6 @@ int main(void)
     test_refresh_sec();
     test_find_image_on_page();
     test_equal_wx_map();
+    test_replay_fields();
     return TEST_DONE("test_state");
 }
