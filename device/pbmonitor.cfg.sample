@@ -1,0 +1,22 @@
+# pbmonitor configuration
+# Copy to <USB drive>/pbmonitor/pbmonitor.cfg and edit.
+# Format: key = value, one per line. Lines starting with # are comments.
+
+# Base URL of the dashboard server (no path; a trailing / is removed).
+server_url = http://192.168.1.10:8080
+
+# How to get updates: sse (one long connection, instant) or poll.
+mode = sse
+
+# poll mode: seconds between requests (5-3600).
+poll_interval_sec = 30
+
+# sse mode: reconnect if nothing arrives for this many seconds (20-600; the server pings every 15 s).
+# Keep it about 2.5x the server's ping interval (15 s by default).
+sse_timeout_sec = 40
+
+# Full e-ink refresh after this many partial updates (1-1000).
+full_refresh_every = 20
+
+# Log detail in pbmonitor.log: error, warn, info or debug.
+log_level = info

@@ -1,0 +1,314 @@
+/* ui.c: dashboard rendering with InkView. UI thread only. */
+#include <inkview.h>
+
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+#include "layout.h"
+#include "ui.h"
+#include "widgets.h"
+
+#define HDR_H    100   /* header incl. the 2 px rule at the bottom */
+#define FTR_H    36
+#define C_MUTED       0x555555   /* header line 2 left */
+#define C_MUTED_INV   0xAAAAAA   /* the same on the inverted (stale) header */
+
+#define FONT_B   "LiberationSans-Bold"
+#define FONT_R   "LiberationSans"
+
+static ifont *f_hdr;          /* bold 32: header title */
+static ifont *f_title;        /* bold 24: header status */
+static ifont *f_r24;          /* header line 2 */
+static ifont *f_r20;          /* detail, footer */
+
+/* refresh state */
+static int full_every;
+static int partials;
+static int first = 1;
+static int prev_has_state;
+static int prev_shown;
+static widget_t prev_w[LAYOUT_MAX_SHOWN];     /* memcpy'd, so widget_equal can memcmp */
+static rect prev_rects[LAYOUT_MAX_SHOWN];
+static char prev_page_id[65];
+static char prev_hdr[800], prev_ftr[64];
+
+static ifont *open_font(const char *name, const char *fallback, int size)
+{
+    ifont *f = OpenFont(name, size, 1);
+    if (!f)
+        f = OpenFont(fallback, size, 1);
+    return f;
+}
+
+static int use_font(ifont *f, int color)
+{
+    if (!f)
+        return 0;
+    SetFont(f, color);
+    return 1;
+}
+
+void ui_init(const pbm_config *cfg)
+{
+    f_hdr   = open_font(FONT_B, DEFAULTFONTB, 32);
+    f_title = open_font(FONT_B, DEFAULTFONTB, 24);
+    f_r24 = open_font(FONT_R, DEFAULTFONT, 24);
+    f_r20 = open_font(FONT_R, DEFAULTFONT, 20);
+
+    full_every = cfg ? cfg->full_refresh_every : 0;
+    partials = 0;
+    first = 1;
+    prev_has_state = 0;
+    prev_shown = 0;
+    prev_page_id[0] = prev_hdr[0] = prev_ftr[0] = '\0';
+    widgets_init();
+}
+
+void ui_close(void)
+{
+    widgets_close();
+    ifont **all[] = { &f_hdr, &f_title, &f_r24, &f_r20 };
+    for (unsigned i = 0; i < sizeof all / sizeof all[0]; i++) {
+        if (*all[i])
+            CloseFont(*all[i]);
+        *all[i] = NULL;
+    }
+    first = 1;
+}
+
+/* ---- header ---------------------------------------------------------- */
+
+static const char *conn_label(const ui_status *s, char *buf, size_t n)
+{
+    switch (s->conn) {
+    case CONN_LIVE:
+        if (s->mode == MODE_SSE)
+            return "SSE \xE2\x97\x8F live";          /* U+25CF */
+        snprintf(buf, n, "POLL %ds", s->poll_interval);
+        return buf;
+    case CONN_CONNECTING:
+        /* Poll mode stays LIVE between good polls; it is CONNECTING again
+         * only after a failure. Once data has arrived keep "POLL Ns" so the
+         * retry does not repaint the header twice. */
+        if (s->mode == MODE_POLL && s->last_ok_wall) {
+            snprintf(buf, n, "POLL %ds", s->poll_interval);
+            return buf;
+        }
+        return "CONNECTING";
+    case CONN_STARTING: return "CONNECTING";
+    case CONN_WAIT_NET: return "NO WIFI";
+    case CONN_RETRY:    return "RETRY";
+    case CONN_STOPPED:  return "STOPPED";
+    }
+    return "";
+}
+
+typedef struct {
+    const char *title;
+    char right[64];
+    char line2[320];
+    char info[48];      /* line 2 right: "2/3   BAT 87%" */
+    int stale;
+} header_t;
+
+static void header_build(header_t *h, const dash_state *st, const page_t *pg, int page,
+                         const ui_status *s)
+{
+    char lbl[32];
+    const char *c = conn_label(s, lbl, sizeof lbl);
+
+    if (pg && pg->title[0])
+        h->title = pg->title;
+    else
+        h->title = (st && st->title[0]) ? st->title : "pbmonitor";
+
+    char pgs[24] = "", bat[16] = "";
+    if (st && st->n_pages > 1)
+        snprintf(pgs, sizeof pgs, "%d/%d", page + 1, st->n_pages);
+    if (s->battery >= 0)
+        snprintf(bat, sizeof bat, "%s %d%%", s->charging ? "CHG" : "BAT", s->battery);
+    snprintf(h->info, sizeof h->info, "%s%s%s", pgs, pgs[0] && bat[0] ? "   " : "", bat);
+
+    h->stale = s->stale;
+    if (s->stale)
+        snprintf(h->right, sizeof h->right, "STALE  %s", c);
+    else
+        snprintf(h->right, sizeof h->right, "%s", c);
+
+    char when[32] = "Not updated yet";
+    if (s->last_ok_wall) {
+        struct tm tm;
+        time_t t = s->last_ok_wall;
+        if (localtime_r(&t, &tm))
+            strftime(when, sizeof when, "Updated %H:%M:%S", &tm);
+    }
+    if (s->err && s->err[0])
+        snprintf(h->line2, sizeof h->line2, "%s  \xC2\xB7  %s", when, s->err);
+    else
+        snprintf(h->line2, sizeof h->line2, "%s", when);
+}
+
+static void header_key(const header_t *h, char *buf, size_t n)
+{
+    snprintf(buf, n, "%d|%s|%s|%s|%s", h->stale, h->title, h->right, h->line2, h->info);
+}
+
+static void header_draw(const header_t *h, int sw)
+{
+    int bg = h->stale ? BLACK : WHITE, fg = h->stale ? WHITE : BLACK;
+    FillArea(0, 0, sw, HDR_H, bg);
+
+    int rw = 0;
+    if (use_font(f_title, fg)) {
+        rw = StringWidth(h->right);
+        if (rw > sw / 2)
+            rw = sw / 2;
+        DrawTextRect(sw - LAYOUT_MARGIN - rw, 8, rw, 44, h->right,
+                     ALIGN_RIGHT | VALIGN_MIDDLE | DOTS);
+    }
+    if (use_font(f_hdr, fg))
+        DrawTextRect(LAYOUT_MARGIN, 8, sw - 2 * LAYOUT_MARGIN - rw - 16, 44, h->title,
+                     ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+    int iw = 0;
+    if (h->info[0] && use_font(f_r24, fg)) {
+        iw = StringWidth(h->info);
+        if (iw > sw / 2)
+            iw = sw / 2;
+        DrawTextRect(sw - LAYOUT_MARGIN - iw, 56, iw, 34, h->info,
+                     ALIGN_RIGHT | VALIGN_MIDDLE | DOTS);
+    }
+    int lw = sw - 2 * LAYOUT_MARGIN - (iw ? iw + 16 : 0);
+    if (lw > 0 && use_font(f_r24, h->stale ? C_MUTED_INV : C_MUTED))
+        DrawTextRect(LAYOUT_MARGIN, 56, lw, 34, h->line2, ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+
+    FillArea(0, HDR_H - 2, sw, 2, BLACK);
+}
+
+/* ---- frame ----------------------------------------------------------- */
+
+void ui_render(const dash_state *st, const ui_status *s, int force_full)
+{
+    static const ui_status none = { CONN_STARTING, MODE_POLL, 0, 0, 0, NULL, 0, -1, 0 };
+    if (!s)
+        s = &none;
+
+    int sw = ScreenWidth(), sh = ScreenHeight();
+    int page = 0;
+    const page_t *pg = NULL;
+    if (st && st->n_pages > 0) {
+        page = s->page;
+        if (page > st->n_pages - 1)
+            page = st->n_pages - 1;
+        if (page < 0)
+            page = 0;
+        pg = &st->pages[page];
+    }
+
+    int total = pg && pg->widgets && pg->n_widgets > 0 ? pg->n_widgets : 0;
+    if (total > PBM_MAX_WIDGETS)
+        total = PBM_MAX_WIDGETS;
+    layout_span sp[PBM_MAX_WIDGETS];
+    for (int i = 0; i < total; i++) {
+        sp[i].w = pg->widgets[i].w;
+        sp[i].h = pg->widgets[i].h;
+    }
+    rect rects[LAYOUT_MAX_SHOWN];
+    int shown = total ? layout_flow(sw, sh, HDR_H, FTR_H, pg->cols, pg->rows, sp, total,
+                                    rects, LAYOUT_MAX_SHOWN)
+                      : 0;
+    if (shown < 0)
+        shown = 0;
+    if (shown > LAYOUT_MAX_SHOWN)
+        shown = LAYOUT_MAX_SHOWN;
+
+    header_t hdr;
+    char hkey[sizeof prev_hdr], fkey[sizeof prev_ftr] = "";
+    header_build(&hdr, st, pg, page, s);
+    header_key(&hdr, hkey, sizeof hkey);
+    int all = pg && pg->n_widgets_total > total ? pg->n_widgets_total : total;
+    if (all > shown)
+        snprintf(fkey, sizeof fkey, "+%d more", all - shown);
+
+    /* what changed since the last pushed frame */
+    int has_state = st != NULL;
+    const char *page_id = pg ? pg->id : "";
+    int layout_changed = first || has_state != prev_has_state
+                      || shown != prev_shown
+                      || strcmp(page_id, prev_page_id) != 0
+                      || (shown && memcmp(prev_rects, rects, shown * sizeof(rect)) != 0);
+    for (int i = 0; !layout_changed && i < shown; i++)
+        if (strcmp(prev_w[i].id, pg->widgets[i].id) != 0)
+            layout_changed = 1;
+
+    /* Bounding box of everything that changed: one PartialUpdate, no flash
+     * however many widgets changed. */
+    int nchanged = 0, bx0 = sw, by0 = sh, bx1 = 0, by1 = 0;
+#define BBOX_ADD(X, Y, W, H) do { \
+        if ((X) < bx0) bx0 = (X); \
+        if ((Y) < by0) by0 = (Y); \
+        if ((X) + (W) > bx1) bx1 = (X) + (W); \
+        if ((Y) + (H) > by1) by1 = (Y) + (H); \
+    } while (0)
+    if (!layout_changed)
+        for (int i = 0; i < shown; i++)
+            if (!widget_equal(&prev_w[i], &pg->widgets[i])) {
+                BBOX_ADD(rects[i].x, rects[i].y, rects[i].w + WIDGET_SHADOW,
+                         rects[i].h + WIDGET_SHADOW);
+                nchanged++;
+            }
+    int hdr_changed = strcmp(hkey, prev_hdr) != 0;
+    int ftr_changed = strcmp(fkey, prev_ftr) != 0;
+    if (hdr_changed)
+        BBOX_ADD(0, 0, sw, HDR_H);
+    if (ftr_changed)
+        BBOX_ADD(0, sh - FTR_H, sw, FTR_H);
+#undef BBOX_ADD
+    if (bx1 > sw)
+        bx1 = sw;
+    if (by1 > sh)
+        by1 = sh;
+
+    /* FullUpdate only for: the first frame, force_full, a page or layout
+     * change, and every full_refresh_every partials. */
+    int full = force_full || layout_changed;
+    if (!full && !nchanged && !hdr_changed && !ftr_changed)
+        return;                                   /* nothing to do: no flash */
+    if (!full && full_every > 0 && partials >= full_every)
+        full = 1;
+
+    /* draw the whole frame into the buffer */
+    ClearScreen();
+    header_draw(&hdr, sw);
+    for (int i = 0; i < shown; i++)
+        widget_draw(&pg->widgets[i], rects[i]);
+    if (!shown && use_font(f_r24, DGRAY))
+        DrawTextRect(LAYOUT_MARGIN, HDR_H + LAYOUT_MARGIN, sw - 2 * LAYOUT_MARGIN,
+                     sh - HDR_H - FTR_H - 2 * LAYOUT_MARGIN,
+                     st ? "No widgets" : "Waiting for data\xE2\x80\xA6",
+                     ALIGN_CENTER | VALIGN_MIDDLE | DOTS);
+    if (fkey[0] && use_font(f_r20, BLACK))
+        DrawTextRect(LAYOUT_MARGIN, sh - FTR_H, sw - 2 * LAYOUT_MARGIN, FTR_H, fkey,
+                     ALIGN_RIGHT | VALIGN_MIDDLE | DOTS);
+
+    /* push: only FullUpdate / PartialUpdate (gray waveforms; see plan-v2) */
+    if (full) {
+        FullUpdate();
+        partials = 0;
+    } else {
+        PartialUpdate(bx0, by0, bx1 - bx0, by1 - by0);
+        partials++;
+    }
+
+    /* remember what is on screen */
+    first = 0;
+    prev_has_state = has_state;
+    prev_shown = shown;
+    snprintf(prev_page_id, sizeof prev_page_id, "%s", page_id);
+    for (int i = 0; i < shown; i++)
+        memcpy(&prev_w[i], &pg->widgets[i], sizeof(widget_t));
+    if (shown)
+        memcpy(prev_rects, rects, shown * sizeof(rect));
+    snprintf(prev_hdr, sizeof prev_hdr, "%s", hkey);
+    snprintf(prev_ftr, sizeof prev_ftr, "%s", fkey);
+}
