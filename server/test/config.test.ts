@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { loadConfig, MAP_MIN_HEIGHT, withPageRefresh } from "../src/config.js";
+import { loadConfig, MAP_MIN_HEIGHT, mapMinHeight, withPageRefresh } from "../src/config.js";
 
 test("WEATHER_TZ must be a known IANA time zone", () => {
   assert.equal(loadConfig({}).weatherTz, "Europe/Warsaw");
@@ -9,12 +9,25 @@ test("WEATHER_TZ must be a known IANA time zone", () => {
   assert.throws(() => loadConfig({ WEATHER_TZ: "Europe/Warsw" }), /WEATHER_TZ must be an IANA time zone .*"Europe\/Warsw"/);
 });
 
-test("MAP_HEIGHT leaves at least 200 px of map above the 130 px radar legend", () => {
-  assert.equal(MAP_MIN_HEIGHT, 330);
-  assert.equal(loadConfig({ MAP_HEIGHT: "330" }).mapHeight, 330);
-  assert.throws(() => loadConfig({ MAP_HEIGHT: "329" }), /MAP_HEIGHT must be >= 330 \(the 130 px radar legend plus at least 200 px of map\), got 329/);
-  assert.throws(() => loadConfig({ MAP_HEIGHT: "304" }), /MAP_HEIGHT must be >= 330/);
+test("MAP_HEIGHT leaves at least 200 px of map above the taller legend (104 px map; 102 px radar, 130 px with credits)", () => {
+  assert.equal(MAP_MIN_HEIGHT, 304);
+  assert.equal(mapMinHeight(true), 330);
+  assert.equal(loadConfig({ MAP_HEIGHT: "304" }).mapHeight, 304);
+  assert.throws(() => loadConfig({ MAP_HEIGHT: "303" }), /MAP_HEIGHT must be >= 304 \(the 104 px legend plus at least 200 px of map\), got 303/);
+  assert.equal(loadConfig({ MAP_HEIGHT: "330", RADAR_CREDITS: "1" }).mapHeight, 330);
+  assert.throws(
+    () => loadConfig({ MAP_HEIGHT: "329", RADAR_CREDITS: "1" }),
+    /MAP_HEIGHT must be >= 330 \(the 130 px legend plus at least 200 px of map, with RADAR_CREDITS\), got 329/,
+  );
   assert.throws(() => loadConfig({ MAP_HEIGHT: "1025" }), /MAP_HEIGHT must be an integer in 1\.\.1024/);
+});
+
+test("RADAR_CREDITS: off by default; 1/true/yes/on and 0/false/no/off; anything else is an error", () => {
+  assert.equal(loadConfig({}).radarCredits, false);
+  assert.equal(loadConfig({ RADAR_CREDITS: " " }).radarCredits, false);
+  for (const v of ["1", "true", "Yes", " ON "]) assert.equal(loadConfig({ RADAR_CREDITS: v }).radarCredits, true, v);
+  for (const v of ["0", "false", "no", "OFF"]) assert.equal(loadConfig({ RADAR_CREDITS: v }).radarCredits, false, v);
+  assert.throws(() => loadConfig({ RADAR_CREDITS: "maybe" }), /RADAR_CREDITS must be one of 1, true, yes, on, 0, false, no, off, got "maybe"/);
 });
 
 test("radar settings: defaults and ranges", () => {

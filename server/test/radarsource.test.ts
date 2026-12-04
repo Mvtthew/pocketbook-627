@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { loadConfig, type Config } from "../src/config.js";
 import { EUMETVIEW_CAPS_URL, type FetchFn } from "../src/mapsources.js";
-import { RADAR_LEGEND_HEIGHT } from "../src/radarcompose.js";
+import { radarLegendHeight } from "../src/radarcompose.js";
 import { RADAR_ID, shiftLayer, startRadar } from "../src/radarsource.js";
 import { replayFrameBytes } from "../src/server.js";
 import { Store, type MapWidget } from "../src/state.js";
@@ -329,9 +329,19 @@ test("off mode: image and replay are off, no widget", async () => {
   assert.equal(store.hasWidget(RADAR_ID), false);
 });
 
+test("RADAR_CREDITS adds the credits row: the legend grows from 102 to 130 px, the image size stays", async (t) => {
+  assert.deepEqual([radarLegendHeight(), radarLegendHeight(false), radarLegendHeight(true)], [102, 102, 130]);
+  const off = setup({ WEATHER_SOURCE: "fixture" });
+  const on = setup({ WEATHER_SOURCE: "fixture", RADAR_CREDITS: "1" });
+  t.after(off.rs.stop);
+  t.after(on.rs.stop);
+  await Promise.all([off.rs.ready, on.rs.ready]);
+  assert.deepEqual([on.radar().width, on.radar().height], [off.radar().width, off.radar().height]);
+  assert.notEqual(on.radar().src, off.radar().src);
+});
+
 test("shiftLayer moves pixels and clears what is uncovered", () => {
   const src = Uint8Array.from([1, 2, 3, 4, 5, 6]); // 3 x 2
   assert.deepEqual([...shiftLayer(src, 3, 2, 1, 0)], [0, 1, 2, 0, 4, 5]);
   assert.deepEqual([...shiftLayer(src, 3, 2, 0, -1)], [4, 5, 6, 0, 0, 0]);
-  assert.equal(RADAR_LEGEND_HEIGHT, 130);
 });

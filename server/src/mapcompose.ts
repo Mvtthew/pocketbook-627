@@ -434,6 +434,46 @@ export function quantizeAndHash(data: Uint8Array, channels: number, w: number, h
 export const SWATCH = { top: 10, w: 36, h: 22 } as const;
 
 /**
+ * The 8-bit gray of map-area pixel (x, y) with precipitation class `cls` over
+ * cloud (`cloud`) or clear sky: black pattern ink (`patternInk`, anchored to
+ * image coordinates) over the cloud/clear gray. Shared by the map and radar
+ * pages so both draw clouds, rain, heavy rain and snow alike.
+ */
+export function precipGray(cls: number, cloud: boolean, x: number, y: number): number {
+  return patternInk(cls, x, y) ? g(LEVEL.ink) : cloud ? g(LEVEL.cloud) : g(LEVEL.clear);
+}
+
+/** The four precipitation legend entries, in legend order. */
+export const PRECIP_SWATCHES: readonly { label: string; cls: number; cloud: boolean }[] = [
+  { label: "Clouds", cls: NONE, cloud: true },
+  { label: "Rain", cls: RAIN, cloud: false },
+  { label: "Heavy rain", cls: HEAVY, cloud: false },
+  { label: "Snow", cls: SNOW, cloud: false },
+];
+
+/**
+ * Paints the `PRECIP_SWATCHES` boxes into the `w` × `h` gray buffer `base`, in
+ * one row on the legend strip that starts at `y0` (4 columns of `(w - 24) / 4`
+ * from x = 12), framed in black. Patterns use swatch-local coordinates, so each
+ * swatch looks the same wherever it is (the snow one shows two whole stars).
+ * Returns the entries; their labels go at `12 + k * step + SWATCH.w + 8`.
+ */
+export function paintPrecipSwatches(base: Buffer, w: number, h: number, y0: number): typeof PRECIP_SWATCHES {
+  const step = (w - 24) / 4;
+  PRECIP_SWATCHES.forEach((s, k) => {
+    const sx = Math.round(12 + k * step);
+    const sy = y0 + SWATCH.top;
+    for (let y = sy; y < Math.min(h, sy + SWATCH.h); y++) {
+      for (let x = sx; x < Math.min(w, sx + SWATCH.w); x++) {
+        const edge = y === sy || y === sy + SWATCH.h - 1 || x === sx || x === sx + SWATCH.w - 1;
+        base[y * w + x] = edge ? g(LEVEL.ink) : precipGray(s.cls, s.cloud, x - sx, y - sy);
+      }
+    }
+  });
+  return PRECIP_SWATCHES;
+}
+
+/**
  * Paints the map: gray layers and precipitation patterns, then one SVG (outline, cities, title, legend),
  * quantised to the 16 grays and hashed.
  */
@@ -455,33 +495,15 @@ export async function composeMap(input: ComposeInput): Promise<ComposedMap> {
   for (let y = 0; y < mh; y++) {
     for (let x = 0; x < w; x++) {
       const i = y * w + x;
-      base[i] = patternInk(radar[i], x, y) ? g(LEVEL.ink) : input.clouds?.[i] ? g(LEVEL.cloud) : g(LEVEL.clear);
+      base[i] = precipGray(radar[i], !!input.clouds?.[i], x, y);
     }
   }
 
   // Legend swatches go straight into the buffer so their grays and patterns are exact.
-  // Patterns use swatch-local coordinates, so each swatch looks the same
-  // wherever it is (the snow one shows two whole stars).
   const y0 = mh;
   const step = (w - 24) / 4;
   const sw = SWATCH.w;
-  const sh = SWATCH.h;
-  const swatches = [
-    { label: "Clouds", cls: NONE, fill: g(LEVEL.cloud) },
-    { label: "Rain", cls: RAIN, fill: g(LEVEL.clear) },
-    { label: "Heavy rain", cls: HEAVY, fill: g(LEVEL.clear) },
-    { label: "Snow", cls: SNOW, fill: g(LEVEL.clear) },
-  ];
-  swatches.forEach((s, k) => {
-    const sx = Math.round(12 + k * step);
-    const sy = y0 + SWATCH.top;
-    for (let y = sy; y < Math.min(h, sy + sh); y++) {
-      for (let x = sx; x < Math.min(w, sx + sw); x++) {
-        const edge = y === sy || y === sy + sh - 1 || x === sx || x === sx + sw - 1;
-        base[y * w + x] = edge || patternInk(s.cls, x - sx, y - sy) ? g(LEVEL.ink) : s.fill;
-      }
-    }
-  });
+  const swatches = paintPrecipSwatches(base, w, h, y0);
 
   const parts: string[] = [];
   // Outline

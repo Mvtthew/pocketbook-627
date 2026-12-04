@@ -4,10 +4,10 @@ import { fitBbox, LEGEND_HEIGHT, lonLatToMerc, mapArea, mercToLonLat, tilePx, ti
 
 const BBOX = [21.1, 49.0, 23.6, 50.8] as const;
 const W = 734;
-const MH = 864 - LEGEND_HEIGHT;
+const MH = 952 - LEGEND_HEIGHT;
 
 test("mapArea leaves the legend strip", () => {
-  assert.deepEqual(mapArea(734, 864), { width: 734, height: 760 });
+  assert.deepEqual(mapArea(734, 952), { width: 734, height: 848 });
 });
 
 test("lonLatToMerc and back", () => {

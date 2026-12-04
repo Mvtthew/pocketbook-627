@@ -48,7 +48,7 @@ import {
 
 const BBOX = [21.1, 49.0, 23.6, 50.8] as const;
 const W = 734;
-const H = 864;
+const H = 952;
 const MH = H - LEGEND_HEIGHT;
 const FITTED = fitBbox(BBOX, W, MH);
 const fixture = (name: string) => readFileSync(new URL(`../fixtures/${name}`, import.meta.url));
@@ -268,7 +268,7 @@ test("synthetic compose: size, 16 grays, snow stars, city dot, legend, hash", as
     assert.equal(img.pixels[y * W + x], 0, c.name);
   }
   // A clear pixel is white, and the legend swatches have their grays.
-  assert.equal(img.pixels[200 * W + 650], 255);
+  assert.equal(img.pixels[100 * W + 700], 255);
   // Swatch interiors show the map patterns in swatch-local coordinates.
   const swatchInk = (k: number) => {
     const sx = Math.round(12 + (k * (W - 24)) / 4);
@@ -398,7 +398,7 @@ test("fetchRadar reads the index, stitches the four z7 tiles and cuts the map ar
   const cls = classifyRadar(r.data.rgba);
   const n = [0, 0, 0, 0];
   for (const c of cls) n[c]++;
-  assert.deepEqual(n, [408302, 101028, 19016, 29494]); // none, rain, heavy, snow
+  assert.deepEqual(n, [442439, 123517, 22120, 34356]); // none, rain, heavy, snow
   // Each cell lands where its tile is in the mosaic (the map area is about x 239..730, y 494..1003 of it).
   const at = (x: number, y: number) => cls[y * W + x];
   assert.equal(at(0, 0), NONE); // north-west corner

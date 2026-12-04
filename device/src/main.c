@@ -44,7 +44,7 @@
 #define NET_CHECK_IDLE_SEC  30.0   /* ... and while idle (need_net is seen every tick) */
 #define WAKE_GAP_SEC        (UI_TICK_IDLE_MS / 1000.0 + 5.0)   /* tick gap: the device slept */
 #define STALE_GRACE_SEC     10.0   /* after a page switch STALE may not come on */
-#define HEADER_TAP_Y        100
+#define HEADER_TAP_Y        UI_HEADER_H
 
 enum { MI_REFRESH = 101, MI_REDRAW, MI_WIFI, MI_EXIT };
 

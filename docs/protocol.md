@@ -183,7 +183,7 @@ device. Meant to fill a page (`cols` 1, `rows` 1).
 - **Downloads.** The device downloads `<server_url><src>` when `src` changes, and only then, and only **while the map page is shown** (see *One image*). A changed `version` with the same `src` does not download the image again. While the new image downloads, the device keeps drawing the image it has, if the size is the same.
 - **Drawing.** The device draws the image with its top-left corner at the widget's top-left corner, cut to the widget rectangle. Any part of the rectangle the image does not cover is white. Over a shown image it draws no frame, title or shadow: the image carries its own title, legend, data time and attribution. When `status` is not `ok`, it draws the status badge (as on other widgets) in the top-right corner of the image.
 - **No image.** Before the first image has downloaded, or when there is none, the device draws the normal frame and `title` with a short message in the body: "loading map", or the download error.
-- **Size.** On the PB627 a single widget on a page with `cols` 1, `rows` 1 is 734 × 864 px: 758 − 2×12 wide, and 1024 − 100 (header) − 36 (footer) − 2×12 high. The demo server renders to exactly that size.
+- **Size.** On the PB627 a single widget on a page with `cols` 1, `rows` 1 is 734 × 952 px: 758 − 2×12 wide, and 1024 − 48 (header) − 2×12 high (no footer). The demo server renders to exactly that size.
 - **One image, shown page only.** The device downloads only one image: that of the first `map` widget **on the shown page**, in widget order, that has a valid `src` and size. Other `map` widgets are drawn as in the *No image* case. While no page with a map is shown, nothing is downloaded, even if `src` changes. On a switch to the map page, the device downloads at once if `src` differs from the image it holds; until then it draws the image it has, but only on the widget it was downloaded for (same page and widget `id`) or on a map with the same `src`. A map on another page shows *loading map* until its own image arrives. Leaving the map page keeps the image in memory, and a download error and its retry delay too. This holds for every page with a `map` widget, the `radar` page included: since only one image is held, going from the map page to the radar page and back downloads each image again when its `src` differs from the one held.
 - **Grays.** The server sends only the 16 grays `n` × 17 (n = 0-15); the device draws every byte as it is.
 - **Replay.** Only for the map the device downloads for the shown page (the one in *One image*), and only when it has a `replaySrc`:
@@ -272,9 +272,13 @@ the demo pages:
   outline and city names, rebuilt every `MAP_REFRESH_SEC` (default 600 s).
 - `radar` (title "Radar", `cols` 1, `rows` 1, `refreshSec` 300) with the
   widget `radar` (type `map`, with `replaySrc`): the same area, size and
-  cloud source as the map, with clouds, rain, heavy rain and snow, wind
-  streamlines (speeds in km/h) and a legend for precipitation, wind and
-  times. Its still image is `GET /api/radar.gray`; its replay strip,
+  cloud source as the map, with clouds, rain, heavy rain and snow drawn
+  with the map's grays and patterns, wind streamlines (speeds in km/h) and a
+  legend for precipitation, wind and times. The wind is drawn over the
+  clouds but under the precipitation: each rain, heavy rain or snow area has
+  a white edge of 3 px, and no wind shows inside it. It has no title. The credits row
+  is off by default and its space goes to the map area; `RADAR_CREDITS=1`
+  turns it back on (see *Credits*). Its still image is `GET /api/radar.gray`; its replay strip,
   `GET /api/radar/replay.gray`, holds the frames of the last
   `RADAR_HISTORY_MIN` minutes (default 120, range 20–120; the free radar source keeps only 2 h) at the radar
   source's 10-minute steps, oldest first. Every frame uses the current wind;
@@ -293,9 +297,13 @@ Status of all three widgets:
 On the map and the radar, each layer (radar, clouds, grid) keeps its last
 good data when its source fails, and the image shows each layer's own time.
 
-Credits: `detail` of `weather` names Open-Meteo.com (CC BY 4.0). The map and
-radar images credit RainViewer, © EUMETSAT, Open-Meteo.com, and GUGiK data via
-polska-geojson (MIT).
+Credits: `detail` of `weather` names Open-Meteo.com (CC BY 4.0). The map
+image credits RainViewer, © EUMETSAT, Open-Meteo.com, and GUGiK data via
+polska-geojson (MIT). The radar image credits them only with
+`RADAR_CREDITS=1` (default off). These sources ask for attribution
+(Open-Meteo CC BY 4.0, the EUMETSAT Data Policy, RainViewer's terms, MIT for
+the outline), which the map page gives; turn `RADAR_CREDITS` on where the
+radar page is shown without it.
 
 `WEATHER_SOURCE=fixture` (used by the tests) serves fixed data and fixed
 images with no outbound requests. The radar has 4 frames (the times of the

@@ -1,8 +1,12 @@
-// Radar compositor: one frame of the radar page (still or replay). Clouds,
-// solid rain/heavy-rain fills and snow stars are painted into the buffer;
-// wind streamlines (current wind, assumption A of docs/radar-plan.md),
-// outline, cities, title, replay label/progress dots and the legend go on top
-// as one SVG (sharp). Pure apart from sharp and reading the outline asset.
+// Radar compositor: one frame of the radar page (still or replay). Layers,
+// bottom to top: clouds (the map page's gray); wind streamlines (current
+// wind, assumption A of docs/radar-plan.md); a white edge of `PRECIP_HALO` px
+// around every precipitation area; rain, heavy rain and snow with the map
+// page's patterns (`precipGray`, anchored to the image so replay frames differ
+// only where the precipitation does), so the wind stops at the white edge and
+// does not show inside precipitation; then outline, cities, replay label/
+// progress dots and the legend as one SVG (sharp). Pure apart from sharp and
+// reading the outline asset.
 
 import sharp from "sharp";
 import { CITIES, type City } from "./cities.js";
@@ -10,13 +14,12 @@ import {
   FONT_FAMILY,
   gray,
   hhmm,
+  LEVEL,
   loadOutline,
   NONE,
-  patternInk,
+  paintPrecipSwatches,
+  precipGray,
   quantizeAndHash,
-  RAIN,
-  HEAVY,
-  SNOW,
   SWATCH,
   svgText,
 } from "./mapcompose.js";
@@ -24,15 +27,67 @@ import { type MercBox, toPx } from "./mapgeo.js";
 import type { MapImage } from "./server.js";
 import { windLegendSvg } from "./wind.js";
 
-/** Height of the radar legend strip (4 rows: precipitation, wind, times, credits). */
-export const RADAR_LEGEND_HEIGHT = 130;
+/** Height of the radar legend strip: 3 rows (precipitation, wind, times); the credits row adds `RADAR_CREDITS_HEIGHT`. */
+export const RADAR_LEGEND_HEIGHT = 102;
+export const RADAR_CREDITS_HEIGHT = 28;
 
-/** Gray levels (value = level × 17). Rain and heavy rain are solid fills; snow is black stars. Tunable. */
-export const RADAR_LEVEL = { clear: 15, cloud: 13, rain: 10, heavy: 6, ink: 0 } as const;
+/** The legend strip height with or without the credits row (`RADAR_CREDITS`). */
+export function radarLegendHeight(credits = false): number {
+  return RADAR_LEGEND_HEIGHT + (credits ? RADAR_CREDITS_HEIGHT : 0);
+}
 
 /** Replay label box (top right of the map area) and progress dots (bottom of the map area). */
 export const REPLAY_LABEL = { w: 118, h: 74, margin: 10, timeSize: 30, offsetSize: 20 } as const;
 export const REPLAY_DOTS = { r: 6, step: 22, bottom: 10, pad: 8 } as const;
+
+/** Width in px of the white edge drawn around precipitation areas (over clouds and wind). */
+export const PRECIP_HALO = 3;
+
+/**
+ * The white edge around the precipitation of `classes` (`w` × `h`, NONE = no
+ * precipitation): 1 for every pixel without precipitation within about `r` px
+ * of one with it, else 0. A 3-4 chamfer distance in two passes (O(n), nearly
+ * round); deterministic.
+ */
+export function precipHalo(classes: Uint8Array, w: number, h: number, r = PRECIP_HALO): Uint8Array {
+  const n = w * h;
+  const out = new Uint8Array(n);
+  if (r <= 0 || !classes.some((c) => c !== NONE)) return out;
+  const INF = 60000; // + 4 still fits a Uint16
+  const d = new Uint16Array(n);
+  for (let i = 0; i < n; i++) d[i] = classes[i] !== NONE ? 0 : INF;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      let v = d[i]!;
+      if (v === 0) continue;
+      if (x > 0) v = Math.min(v, d[i - 1]! + 3);
+      if (y > 0) {
+        v = Math.min(v, d[i - w]! + 3);
+        if (x > 0) v = Math.min(v, d[i - w - 1]! + 4);
+        if (x < w - 1) v = Math.min(v, d[i - w + 1]! + 4);
+      }
+      d[i] = v;
+    }
+  }
+  const lim = 3 * r + 1;
+  for (let y = h - 1; y >= 0; y--) {
+    for (let x = w - 1; x >= 0; x--) {
+      const i = y * w + x;
+      let v = d[i]!;
+      if (v === 0) continue;
+      if (x < w - 1) v = Math.min(v, d[i + 1]! + 3);
+      if (y < h - 1) {
+        v = Math.min(v, d[i + w]! + 3);
+        if (x < w - 1) v = Math.min(v, d[i + w + 1]! + 4);
+        if (x > 0) v = Math.min(v, d[i + w - 1]! + 4);
+      }
+      d[i] = v;
+      if (v <= lim) out[i] = 1;
+    }
+  }
+  return out;
+}
 
 /** Legend rows, relative to the top of the legend strip. */
 const ROW = { wind: 40, times: 90, credits: 118 } as const;
@@ -41,7 +96,7 @@ export interface RadarComposeInput {
   /** Whole image size (map area + legend strip). */
   width: number;
   height: number;
-  /** `fitBbox(bbox, width, height - RADAR_LEGEND_HEIGHT)`. */
+  /** `fitBbox(bbox, width, height - radarLegendHeight(credits))`. */
   fitted: MercBox;
   /** Precipitation classes (0 none, 1 rain, 2 heavy, 3 snow) of the map area, already refined (precip.ts), or null. */
   classes: Uint8Array | null;
@@ -63,7 +118,8 @@ export interface RadarComposeInput {
   historyMin?: number;
   /** Whether a replay exists (2 frames or more): only then does the still show the "Tap" hint. Default false. */
   hasReplay?: boolean;
-  title?: string;
+  /** Whether the legend has the credits row (taller legend, shorter map area). Default false. */
+  credits?: boolean;
   cities?: readonly City[];
   /** Outline rings of `[lon, lat]`; default: assets/podkarpackie.geojson. */
   outline?: readonly (readonly [number, number])[][];
@@ -77,8 +133,8 @@ export interface Rect {
 }
 
 /** Where the replay-only and still-only parts are drawn, for a `w` × `h` image (tests, partial updates). */
-export function radarRegions(w: number, h: number, count: number): { label: Rect; dots: Rect; hint: Rect } {
-  const mh = Math.max(1, h - RADAR_LEGEND_HEIGHT);
+export function radarRegions(w: number, h: number, count: number, credits = false): { label: Rect; dots: Rect; hint: Rect } {
+  const mh = Math.max(1, h - radarLegendHeight(credits));
   const L = REPLAY_LABEL;
   const D = REPLAY_DOTS;
   const dotsW = Math.max(1, count) * D.step + 2 * D.pad - (D.step - 2 * D.r);
@@ -109,51 +165,60 @@ export function replayHint(historyMin: number): string {
  */
 export async function composeRadar(input: RadarComposeInput): Promise<MapImage> {
   const { width: w, height: h, fitted } = input;
-  const mh = Math.max(1, h - RADAR_LEGEND_HEIGHT);
+  const credits = input.credits ?? false;
+  const mh = Math.max(1, h - radarLegendHeight(credits));
   const n = w * mh;
   const tz = input.timeZone ?? "Europe/Warsaw";
   for (const [name, layer] of [["classes", input.classes], ["clouds", input.clouds]] as const) {
     if (layer && layer.length !== n) throw new Error(`${name} layer has ${layer.length} pixels, expected ${n}`);
   }
-  const fill = (cls: number, cloud: boolean): number =>
-    cls === RAIN ? gray(RADAR_LEVEL.rain) : cls === HEAVY ? gray(RADAR_LEVEL.heavy) : gray(cloud ? RADAR_LEVEL.cloud : RADAR_LEVEL.clear);
-
   const base = Buffer.alloc(w * h, 255);
   const cls = input.classes;
   const clouds = input.clouds;
   for (let y = 0; y < mh; y++) {
     for (let x = 0; x < w; x++) {
       const i = y * w + x;
-      const c = cls ? cls[i]! : NONE;
-      base[i] = c === SNOW && patternInk(SNOW, x, y) ? gray(RADAR_LEVEL.ink) : fill(c, !!clouds?.[i]);
+      base[i] = precipGray(NONE, !!clouds?.[i], x, y);
     }
   }
 
-  // Legend swatches straight into the buffer (exact grays; snow stars in swatch-local coordinates).
+  // Legend swatches straight into the buffer (exact grays and patterns), as on the map page.
   const y0 = mh;
   const step = (w - 24) / 4;
-  const swatches = [
-    { label: "Clouds", cls: NONE, cloud: true },
-    { label: "Rain", cls: RAIN, cloud: false },
-    { label: "Heavy rain", cls: HEAVY, cloud: false },
-    { label: "Snow", cls: SNOW, cloud: false },
-  ];
-  swatches.forEach((s, k) => {
-    const sx = Math.round(12 + k * step);
-    const sy = y0 + SWATCH.top;
-    for (let y = sy; y < Math.min(h, sy + SWATCH.h); y++) {
-      for (let x = sx; x < Math.min(w, sx + SWATCH.w); x++) {
-        const edge = y === sy || y === sy + SWATCH.h - 1 || x === sx || x === sx + SWATCH.w - 1;
-        const ink = edge || (s.cls === SNOW && patternInk(SNOW, x - sx, y - sy));
-        base[y * w + x] = ink ? gray(RADAR_LEVEL.ink) : fill(s.cls, s.cloud);
+  const swatches = paintPrecipSwatches(base, w, h, y0);
+
+  // Wind over the clouds, clipped to the map area (its own pass, so the precipitation can cover it).
+  let buf = base;
+  if (input.windSvg) {
+    const windLayer = Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">` +
+        `<clipPath id="maparea"><rect x="0" y="0" width="${w}" height="${mh}"/></clipPath>` +
+        `<g clip-path="url(#maparea)">${input.windSvg}</g></svg>`,
+    );
+    const { data, info } = await sharp(base, { raw: { width: w, height: h, channels: 1 } })
+      .composite([{ input: windLayer, left: 0, top: 0 }])
+      .grayscale()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    buf = Buffer.alloc(w * h);
+    for (let i = 0; i < buf.length; i++) buf[i] = data[i * info.channels]!;
+  }
+
+  // White edge, then the precipitation patterns, over clouds and wind.
+  if (cls) {
+    const halo = precipHalo(cls, w, mh);
+    for (let y = 0; y < mh; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        if (cls[i] !== NONE) buf[i] = precipGray(cls[i]!, !!clouds?.[i], x, y);
+        else if (halo[i]) buf[i] = gray(LEVEL.clear);
       }
     }
-  });
+  }
 
   const parts: string[] = [];
-  // Map area: wind under the outline and labels, clipped to the map area.
+  // Map area: outline and labels, clipped to the map area.
   parts.push(`<clipPath id="maparea"><rect x="0" y="0" width="${w}" height="${mh}"/></clipPath>`);
-  if (input.windSvg) parts.push(`<g clip-path="url(#maparea)">${input.windSvg}</g>`);
   const rings = input.outline ?? loadOutline();
   const d = rings
     .map((ring) => ring.map(([lon, lat], k) => {
@@ -169,13 +234,12 @@ export async function composeRadar(input: RadarComposeInput): Promise<MapImage> 
     const left = c.label === "left";
     parts.push(svgText(left ? x - 11 : x + 11, y + 7, 20, c.name, { anchor: left ? "end" : undefined, bold: true, halo: true }));
   }
-  parts.push(svgText(12, 34, 28, input.title ?? "Podkarpackie", { bold: true, halo: true }));
 
   // Replay: time label (top right) and progress dots (bottom of the map area).
   const rp = input.replay;
   if (rp) {
     const count = Math.max(1, rp.count);
-    const reg = radarRegions(w, h, count);
+    const reg = radarRegions(w, h, count, credits);
     const L = reg.label;
     const frameTime = input.times.radar ?? rp.newest;
     parts.push(`<rect x="${L.x + 1}" y="${L.y + 1}" width="${L.w - 2}" height="${L.h - 2}" fill="#fff" stroke="#000" stroke-width="2"/>`);
@@ -200,17 +264,19 @@ export async function composeRadar(input: RadarComposeInput): Promise<MapImage> 
   const t = input.times;
   parts.push(svgText(12, y0 + ROW.times, 20, `Radar ${hhmm(t.radar, tz)} · Clouds ${hhmm(t.clouds, tz)} · Wind ${hhmm(t.wind, tz)}`));
   if (!rp && input.hasReplay) parts.push(svgText(w - 12, y0 + ROW.times, 20, replayHint(input.historyMin ?? 120), { anchor: "end", bold: true }));
-  const cloudSource = input.cloudSource ?? "eumetsat";
-  const year = (t.clouds ?? t.radar ?? t.wind ?? new Date()).getUTCFullYear();
-  const credit = ["RainViewer", cloudSource === "eumetsat" ? `© EUMETSAT ${year}` : null, "Open-Meteo.com", "GUGiK/polska-geojson"]
-    .filter((x) => x !== null)
-    .join(" · ");
-  parts.push(svgText(12, y0 + ROW.credits, 18, credit));
+  if (credits) {
+    const cloudSource = input.cloudSource ?? "eumetsat";
+    const year = (t.clouds ?? t.radar ?? t.wind ?? new Date()).getUTCFullYear();
+    const credit = ["RainViewer", cloudSource === "eumetsat" ? `© EUMETSAT ${year}` : null, "Open-Meteo.com", "GUGiK/polska-geojson"]
+      .filter((x) => x !== null)
+      .join(" · ");
+    parts.push(svgText(12, y0 + ROW.credits, 18, credit));
+  }
 
   const svg = Buffer.from(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" font-family="${FONT_FAMILY}">${parts.join("")}</svg>`,
   );
-  const { data, info } = await sharp(base, { raw: { width: w, height: h, channels: 1 } })
+  const { data, info } = await sharp(buf, { raw: { width: w, height: h, channels: 1 } })
     .composite([{ input: svg, left: 0, top: 0 }])
     .grayscale()
     .raw()

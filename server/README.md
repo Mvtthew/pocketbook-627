@@ -46,9 +46,10 @@ On start it prints the LAN addresses the device can use, e.g.
 | `WEATHER_REFRESH_SEC` | `600` | Seconds between forecast refreshes (min 60) |
 | `MAP_REFRESH_SEC` | `600` | Seconds between map builds (min 60). The Open-Meteo grid inside it is fetched at most every 900 s (see below). |
 | `MAP_WIDTH` | `734` | Map image width, 1-1024 |
-| `MAP_HEIGHT` | `864` | Map image height, 304-1024 (the bottom 104 px are the legend, and at least 200 px of map must stay above it); width × height ≤ 786432 |
+| `MAP_HEIGHT` | `952` | Map image height, 304-1024 (the bottom 104 px are the legend, and at least 200 px of map must stay above it; 330-1024 with `RADAR_CREDITS`, whose radar legend is 130 px); width × height ≤ 786432. The radar image has the same size. |
 | `MAP_BBOX` | `21.1,49.0,23.6,50.85` | `lonMin,latMin,lonMax,latMax`; widened around its centre to the map's aspect |
 | `PAGE_REFRESH_SEC` | *(unset)* | Per-page poll period overrides, `id=seconds` comma-separated, e.g. `map=900,weather=900,overview=60` (each 10-86400). Replaces the page's `refreshSec` (defaults: overview 60, trends 300, weather 900, map 900). An unknown page id logs a warning; a bad value is an error. |
+| `RADAR_CREDITS` | `0` | `1`/`true`/`yes`/`on` adds the credits row to the radar image (its legend grows from 102 to 130 px and the map area shrinks by 28 px); `0`/`false`/`no`/`off` leaves it out. The map image always shows the credits. |
 | `MAP_CLOUDS` | `eumetsat` | Cloud layer: `eumetsat` (EUMETView cloud mask), `grid` (Open-Meteo `cloud_cover` ≥ 50 % on the 6 × 7 grid) or `off` (no cloud layer) |
 
 Example: `PORT=9000 DEMO_INTERVAL_SEC=2 npm run dev`, or
@@ -96,6 +97,11 @@ Requests carry the generic User-Agent `pbmonitor-server/0.1` and a 15 s timeout.
 | [RainViewer](https://www.rainviewer.com/api.html) | Radar: the newest past frame, z7 512 px tiles, colour scheme 2 ("Universal Blue"), options `0_1` | Max zoom 7; at most 100 requests per IP per minute (one build = index + 4 tiles). Personal/educational use. Credited as "RainViewer". |
 | [EUMETView](https://view.eumetsat.int/) WMS, layer `msg_fes:clm` (cloud mask) | Clouds (`MAP_CLOUDS=eumetsat`) | EUMETSAT Data Policy (not CC); no rate limits found. Credited as "© EUMETSAT <year>". Use `MAP_CLOUDS=grid` if these terms do not fit. |
 | [polska-geojson](https://github.com/ppatrzyk/polska-geojson) (`assets/podkarpackie.geojson`) | Voivodeship outline | MIT, © 2019 Piotr Patrzyk; based on GUGiK data. Credited as "GUGiK/polska-geojson". See `assets/README.md`. |
+
+The radar image leaves the credits out by default (`RADAR_CREDITS=0`) to give
+the map area more room; the map page still shows them. The sources' terms
+above ask for attribution (CC BY 4.0, the EUMETSAT Data Policy, RainViewer),
+so set `RADAR_CREDITS=1` wherever the radar page is shown without the map page.
 
 What the sources turned out to be (checked 2026-12-04). The RainViewer and EUMETView files in `fixtures/` are synthetic stand-ins with the same shape, not captures (see `fixtures/README.md`):
 

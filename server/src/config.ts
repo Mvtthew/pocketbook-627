@@ -1,5 +1,5 @@
 import { LEGEND_HEIGHT } from "./mapgeo.js";
-import { RADAR_LEGEND_HEIGHT } from "./radarcompose.js";
+import { radarLegendHeight } from "./radarcompose.js";
 import { LIMITS, type PageSpec } from "./state.js";
 
 export const WEATHER_SOURCE_MODES = ["live", "fixture", "off"] as const;
@@ -16,9 +16,15 @@ export const MAP_MAX_SIDE = 1024;
 export const MAP_MAX_BYTES = 786432;
 /** Smallest map area above the legend. */
 export const MAP_MIN_AREA_HEIGHT = 200;
-/** The radar page uses the map size with its taller legend, so the radar legend decides the minimum. */
-const TALLEST_LEGEND = Math.max(LEGEND_HEIGHT, RADAR_LEGEND_HEIGHT);
-export const MAP_MIN_HEIGHT = TALLEST_LEGEND + MAP_MIN_AREA_HEIGHT;
+/**
+ * The radar page uses the map size, so the taller of the map legend and the
+ * radar legend (taller with `RADAR_CREDITS`) decides the minimum height.
+ */
+export function mapMinHeight(radarCredits = false): number {
+  return Math.max(LEGEND_HEIGHT, radarLegendHeight(radarCredits)) + MAP_MIN_AREA_HEIGHT;
+}
+/** The minimum with the default settings (no radar credits). */
+export const MAP_MIN_HEIGHT = mapMinHeight();
 /** RainViewer's free tier keeps 2 h of past frames. */
 export const RADAR_HISTORY_MAX_MIN = 120;
 /** Latitude limit of Web Mercator, which the map tiles use. */
@@ -44,7 +50,7 @@ export interface Config {
   weatherTz: string;
   weatherRefreshSec: number;
   mapRefreshSec: number;
-  /** Map (and radar) image size in pixels: each 1-1024, height >= 330, width × height <= 786432. */
+  /** Map (and radar) image size in pixels: each 1-1024, height >= `mapMinHeight(radarCredits)`, width × height <= 786432. */
   mapWidth: number;
   mapHeight: number;
   mapBbox: BBox;
@@ -56,6 +62,8 @@ export interface Config {
   /** `replayFrameMs` / `replayHoldMs` of the radar widget. */
   radarReplayFrameMs: number;
   radarReplayHoldMs: number;
+  /** Whether the radar image shows its credits row (RADAR_CREDITS); off gives that row to the map area. */
+  radarCredits: boolean;
 }
 
 function intFromEnv(env: NodeJS.ProcessEnv, name: string, fallback: number, min: number, max = Infinity): number {
@@ -77,6 +85,17 @@ function floatFromEnv(env: NodeJS.ProcessEnv, name: string, fallback: number, mi
     throw new Error(`${name} must be a number in ${min}..${max}, got "${raw}"`);
   }
   return n;
+}
+
+const TRUE_WORDS = ["1", "true", "yes", "on"];
+const FALSE_WORDS = ["0", "false", "no", "off"];
+
+function boolFromEnv(env: NodeJS.ProcessEnv, name: string, fallback: boolean): boolean {
+  const raw = env[name]?.trim().toLowerCase();
+  if (raw === undefined || raw === "") return fallback;
+  if (TRUE_WORDS.includes(raw)) return true;
+  if (FALSE_WORDS.includes(raw)) return false;
+  throw new Error(`${name} must be one of ${[...TRUE_WORDS, ...FALSE_WORDS].join(", ")}, got "${env[name]}"`);
 }
 
 function enumFromEnv<T extends string>(env: NodeJS.ProcessEnv, name: string, values: readonly T[], fallback: T): T {
@@ -145,10 +164,13 @@ export function withPageRefresh<T extends PageSpec>(pages: T[], overrides: Recor
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const mapWidth = intFromEnv(env, "MAP_WIDTH", 734, 1, MAP_MAX_SIDE);
-  const mapHeight = intFromEnv(env, "MAP_HEIGHT", 864, 1, MAP_MAX_SIDE);
-  if (mapHeight < MAP_MIN_HEIGHT) {
+  const mapHeight = intFromEnv(env, "MAP_HEIGHT", 952, 1, MAP_MAX_SIDE);
+  const radarCredits = boolFromEnv(env, "RADAR_CREDITS", false);
+  const minHeight = mapMinHeight(radarCredits);
+  if (mapHeight < minHeight) {
+    const legend = minHeight - MAP_MIN_AREA_HEIGHT;
     throw new Error(
-      `MAP_HEIGHT must be >= ${MAP_MIN_HEIGHT} (the ${TALLEST_LEGEND} px radar legend plus at least ${MAP_MIN_AREA_HEIGHT} px of map), got ${mapHeight}`,
+      `MAP_HEIGHT must be >= ${minHeight} (the ${legend} px legend plus at least ${MAP_MIN_AREA_HEIGHT} px of map${radarCredits ? ", with RADAR_CREDITS" : ""}), got ${mapHeight}`,
     );
   }
   if (mapWidth * mapHeight > MAP_MAX_BYTES) {
@@ -177,5 +199,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // the device clamps these to 250-5000 and 0-10000 (docs/protocol.md); refuse what it would change
     radarReplayFrameMs: intFromEnv(env, "RADAR_REPLAY_FRAME_MS", 1000, 250, 5000),
     radarReplayHoldMs: intFromEnv(env, "RADAR_REPLAY_HOLD_MS", 2000, 0, 10000),
+    radarCredits,
   };
 }

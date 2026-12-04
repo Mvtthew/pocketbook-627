@@ -31,7 +31,7 @@ import {
   type GridData,
 } from "./mapsources.js";
 import { DEFAULT_PRECIP_TYPE, type PrecipTypeSource } from "./precip.js";
-import { composeRadar, RADAR_LEGEND_HEIGHT } from "./radarcompose.js";
+import { composeRadar, radarLegendHeight } from "./radarcompose.js";
 import { packGray4, packLayers, RADAR_HISTORY_MAX_FRAMES, RadarHistory, unpackLayers, type RadarFrame } from "./radarhistory.js";
 import type { MapImage, ReplayStrip } from "./server.js";
 import type { Store, WidgetPatch } from "./state.js";
@@ -58,6 +58,7 @@ export type RadarConfig = Pick<
   | "radarHistoryMin"
   | "radarReplayFrameMs"
   | "radarReplayHoldMs"
+  | "radarCredits"
 >;
 
 export interface RadarDeps {
@@ -124,7 +125,7 @@ export function startRadar(store: Store, cfg: RadarConfig, deps: RadarDeps): Rad
 
   const W = cfg.mapWidth;
   const H = cfg.mapHeight;
-  const MH = Math.max(1, H - RADAR_LEGEND_HEIGHT);
+  const MH = Math.max(1, H - radarLegendHeight(cfg.radarCredits));
   const N = W * MH;
   const bbox = cfg.mapBbox as LonLatBox;
   const fitted = fitBbox(bbox, W, MH);
@@ -187,6 +188,7 @@ export function startRadar(store: Store, cfg: RadarConfig, deps: RadarDeps): Rad
       timeZone: tz,
       cloudSource: cfg.mapClouds,
       historyMin: cfg.radarHistoryMin,
+      credits: cfg.radarCredits,
       hasReplay: list.length >= 2, // the same rule as the replay strip (RadarHistory.strip)
     };
     const frames: RadarFrame[] = [];

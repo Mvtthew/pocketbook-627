@@ -71,7 +71,7 @@ test("only the newest frame keeps its still", () => {
 
 test("bytes(): 16 full-size frames stay within the memory bound", () => {
   const W = 734;
-  const H = 864;
+  const H = 952;
   const MH = H - 130;
   const h = new RadarHistory({ windowMs: 1000 * MIN, maxFrames: 16 });
   for (let m = 0; m < 20; m++) {
@@ -81,7 +81,7 @@ test("bytes(): 16 full-size frames stay within the memory bound", () => {
   assert.equal(h.frames().length, 16);
   const ring = 16 * (W * MH + Math.ceil((W * H) / 2)) + W * H;
   assert.equal(h.bytes(), ring);
-  assert.ok(h.bytes() <= 15 * 1024 * 1024, `ring ${h.bytes()} bytes`);
+  assert.ok(h.bytes() <= 16 * 1024 * 1024, `ring ${h.bytes()} bytes`);
   const s = h.strip()!;
   assert.equal(h.bytes(), ring + s.body.length + s.gzip.length);
   assert.ok(h.bytes() <= 22 * 1024 * 1024, `with strip ${h.bytes()} bytes`);

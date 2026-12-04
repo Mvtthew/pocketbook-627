@@ -8,7 +8,7 @@ static int failures;
 
 #define SW 758
 #define SH 1024
-#define HDR 100
+#define HDR 48   /* UI_HEADER_H */
 #define FTR 36
 
 static int overlap(rect a, rect b)
@@ -65,23 +65,23 @@ int main(void)
     k = flow(0, 0, NULL, 1, r);
     CHECK(k == 1);
     CHECK(r[0].x == 12 && r[0].y == HDR + 12);
-    CHECK(r[0].w == 361 && r[0].h == 280);
+    CHECK(r[0].w == 361 && r[0].h == 297);
     check_sane(r, k, SW, SH, HDR, FTR);
 
     k = flow(0, 0, NULL, 6, r);
     CHECK(k == 6);
     CHECK(count_cols(r, k) == 2);
     for (int i = 0; i < k; i++)
-        CHECK(r[i].w == 361 && r[i].h == 280);
+        CHECK(r[i].w == 361 && r[i].h == 297);
     CHECK(r[1].x == 12 + 361 + 12);
-    CHECK(r[2].y == HDR + 12 + 280 + 12);
-    CHECK(r[5].y + r[5].h == 976);
+    CHECK(r[2].y == HDR + 12 + 297 + 12);
+    CHECK(r[5].y + r[5].h == 975);
     check_sane(r, k, SW, SH, HDR, FTR);
 
     k = flow(0, 0, NULL, 12, r);
     CHECK(k == 12);
     CHECK(count_cols(r, k) == 2);
-    CHECK(r[0].h == 134);
+    CHECK(r[0].h == 142);
     check_sane(r, k, SW, SH, HDR, FTR);
 
     k = flow(0, 0, NULL, 13, r);
@@ -101,7 +101,7 @@ int main(void)
 
     /* row heights for explicit rows 3..6 (1024 fit) */
     {
-        int want[] = { 280, 207, 163, 134 };
+        int want[] = { 297, 220, 173, 142 };
         for (int rows = 3; rows <= 6; rows++) {
             k = flow(2, rows, NULL, 1, r);
             CHECK(k == 1 && r[0].h == want[rows - 3]);
@@ -114,7 +114,7 @@ int main(void)
         k = flow(2, 0, sp, 3, r);
         CHECK(k == 3);
         CHECK(r[0].w == 734);
-        CHECK(r[1].y == r[2].y && row_of(r[1], 280) == 1);
+        CHECK(r[1].y == r[2].y && row_of(r[1], 297) == 1);
         CHECK(col_of(r[1], 361) == 0 && col_of(r[2], 361) == 1);
         check_sane(r, k, SW, SH, HDR, FTR);
     }
@@ -122,18 +122,18 @@ int main(void)
         layout_span sp[] = { {1, 1}, {2, 1}, {1, 1} };
         k = flow(2, 0, sp, 3, r);
         CHECK(k == 3);
-        CHECK(row_of(r[1], 280) == 1 && col_of(r[1], 361) == 0);
-        CHECK(row_of(r[2], 280) == 2 && col_of(r[2], 361) == 0);
+        CHECK(row_of(r[1], 297) == 1 && col_of(r[1], 361) == 0);
+        CHECK(row_of(r[2], 297) == 2 && col_of(r[2], 361) == 0);
         check_sane(r, k, SW, SH, HDR, FTR);
     }
     {
         layout_span sp[] = { {1, 2}, {1, 1}, {1, 1}, {1, 1} };
         k = flow(2, 0, sp, 4, r);
         CHECK(k == 4);
-        CHECK(r[0].h == 572);
-        CHECK(row_of(r[1], 280) == 0 && col_of(r[1], 361) == 1);
-        CHECK(row_of(r[2], 280) == 1 && col_of(r[2], 361) == 1);
-        CHECK(row_of(r[3], 280) == 2 && col_of(r[3], 361) == 0);
+        CHECK(r[0].h == 606);
+        CHECK(row_of(r[1], 297) == 0 && col_of(r[1], 361) == 1);
+        CHECK(row_of(r[2], 297) == 1 && col_of(r[2], 361) == 1);
+        CHECK(row_of(r[3], 297) == 2 && col_of(r[3], 361) == 0);
         check_sane(r, k, SW, SH, HDR, FTR);
     }
 
@@ -146,13 +146,13 @@ int main(void)
     {
         layout_span sp[] = { {1, 9} };
         k = flow(2, 0, sp, 1, r);
-        CHECK(k == 1 && r[0].h == 864);
-        CHECK(r[0].y == HDR + 12 && r[0].y + r[0].h == 976);
+        CHECK(k == 1 && r[0].h == 912);
+        CHECK(r[0].y == HDR + 12 && r[0].y + r[0].h == 972);
     }
     {
         layout_span sp[] = { {0, 0}, {-3, -1} };
         k = flow(2, 0, sp, 2, r);
-        CHECK(k == 2 && r[0].w == 361 && r[0].h == 280 && r[1].w == 361);
+        CHECK(k == 2 && r[0].w == 361 && r[0].h == 297 && r[1].w == 361);
     }
     k = flow(9, 0, NULL, 4, r);
     CHECK(k == 4 && count_cols(r, k) == 4 && r[0].w == 174);
@@ -161,7 +161,7 @@ int main(void)
     /* --- explicit rows --- */
     k = flow(2, 2, NULL, 5, r);
     CHECK(k == 4);
-    CHECK(r[0].h == 426);
+    CHECK(r[0].h == 452);
     check_sane(r, k, SW, SH, HDR, FTR);
 
     /* --- overflow is a prefix --- */
@@ -200,8 +200,12 @@ int main(void)
                     }
     }
 
+    /* --- one 1x1 widget, no footer: the full content area (map image size) --- */
+    k = layout_flow(SW, SH, HDR, 0, 1, 1, NULL, 1, r, 64);
+    CHECK(k == 1 && r[0].x == 12 && r[0].y == 60 && r[0].w == 734 && r[0].h == 952);
+
     /* --- degenerate --- */
-    k = layout_flow(100, 150, HDR, FTR, 0, 0, NULL, 6, r, 64);
+    k = layout_flow(100, 100, HDR, FTR, 0, 0, NULL, 6, r, 64);
     CHECK(k == 0);
     k = layout_flow(SW, SH, HDR, FTR, 0, 0, NULL, 6, NULL, 64);
     CHECK(k == 0);

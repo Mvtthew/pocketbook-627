@@ -293,7 +293,7 @@ test("weather and map keys come out in the protocol.md order", () => {
 
 test("new weather and map widgets: defaults", () => {
   const store = new Store({ title: "T", initialVersion: 1 });
-  store.update({ wx: { type: "weather" }, mp: { type: "map" }, mq: { type: "map", width: 734, height: 864 } });
+  store.update({ wx: { type: "weather" }, mp: { type: "map" }, mq: { type: "map", width: 734, height: 952 } });
   assert.deepEqual(strip(store.getWidget("wx")), {
     type: "weather", id: "wx", title: "wx", value: "", series: [], status: "unknown", updatedAt: undefined,
   });
@@ -301,7 +301,7 @@ test("new weather and map widgets: defaults", () => {
     type: "map", id: "mp", title: "mp", width: 1, height: 1, status: "unknown", updatedAt: undefined,
   });
   const mq = store.getWidget("mq") as MapWidget;
-  assert.deepEqual([mq.width, mq.height, "src" in mq], [734, 864, false]);
+  assert.deepEqual([mq.width, mq.height, "src" in mq], [734, 952, false]);
   // an empty value on weather stays as ""
   store.setTile("wx", { value: "3" });
   store.setTile("wx", { value: "" });
@@ -348,9 +348,9 @@ test("map: width/height clamped to 1..1024; empty or null src removes it", () =>
   store.setTile("mp", { type: "map", width: 5000, height: 0, src: "/api/map.gray?v=1" });
   let m = store.getWidget("mp") as MapWidget;
   assert.deepEqual([m.width, m.height, m.src], [1024, 1, "/api/map.gray?v=1"]);
-  store.setTile("mp", { width: 734.9, height: 864 });
+  store.setTile("mp", { width: 734.9, height: 952 });
   m = store.getWidget("mp") as MapWidget;
-  assert.deepEqual([m.width, m.height], [734, 864]);
+  assert.deepEqual([m.width, m.height], [734, 952]);
   store.setTile("mp", { src: "" });
   assert.equal("src" in store.getWidget("mp")!, false);
   store.setTile("mp", { src: "/x" });
@@ -413,7 +413,7 @@ test("map replay fields: key order, map only, empty/null/invalid removes them", 
 
 test("an identical map or weather patch does not bump the version", () => {
   const store = new Store({ title: "T", initialVersion: 1 });
-  const map = () => ({ type: "map" as const, title: "Map", src: "/api/map.gray?v=0123456789abcdef", width: 734, height: 864, status: "ok" as const });
+  const map = () => ({ type: "map" as const, title: "Map", src: "/api/map.gray?v=0123456789abcdef", width: 734, height: 952, status: "ok" as const });
   const wx = () => ({
     type: "weather" as const, value: "-2.4", unit: "°C", icon: "snow", night: false, condition: "Light snow",
     facts: [{ label: "Wind", value: "3 m/s" }], series: [{ values: [1, 2, 3] }], labels: ["10", "11", "12"],

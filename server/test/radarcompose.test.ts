@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { HEAVY, NONE, RAIN, SNOW, syntheticLayers } from "../src/mapcompose.js";
+import { HEAVY, LEVEL, NONE, patternInk, precipGray, RAIN, SNOW, SWATCH, syntheticLayers } from "../src/mapcompose.js";
 import { fitBbox, toPx } from "../src/mapgeo.js";
 import { parseGrid } from "../src/mapsources.js";
 import { chain, DEFAULT_PRECIP_TYPE, gridSnowFallback, radarSnowColours, type PrecipTypeSource } from "../src/precip.js";
 import {
   composeRadar,
+  PRECIP_HALO,
+  precipHalo,
   RADAR_LEGEND_HEIGHT,
-  RADAR_LEVEL,
+  radarLegendHeight,
   radarRegions,
   type RadarComposeInput,
   type Rect,
@@ -20,7 +22,7 @@ import { streamlines, windField, windSummary, windSvg } from "../src/wind.js";
 
 const BBOX = [21.1, 49.0, 23.6, 50.8] as const;
 const W = 734;
-const H = 864;
+const H = 952;
 const MH = H - RADAR_LEGEND_HEIGHT;
 const FITTED = fitBbox(BBOX, W, MH);
 const GRID = parseGrid(JSON.parse(readFileSync(new URL("../fixtures/open-meteo-grid.json", import.meta.url), "utf8")), BBOX);
@@ -64,27 +66,97 @@ test("still: size, only multiples of 17, deterministic hash; gray4 round-trips i
   assert.deepEqual(unpackGray4(packGray4(a.pixels), a.pixels.length), a.pixels);
 });
 
-test("rain and heavy rain are solid fills at their levels; snow has black stars; clouds and clear sky", async () => {
+const HALO = precipHalo(LAYERS.radar, W, MH);
+
+test("clouds, rain, heavy rain and snow use the map page's grays and patterns, anchored to the image; white edge around precipitation", async () => {
   // no wind, no outline, no cities: only the layers in the map area
   const img = await composeRadar(input({ windSvg: "", outline: [], cities: [] }));
-  const count = (cls: number, cloud: number) => {
-    const seen = new Map<number, number>();
-    for (let i = 0; i < W * MH; i++) {
-      if (LAYERS.radar[i] !== cls || LAYERS.clouds[i] !== cloud) continue;
-      if (Math.floor(i / W) < 50) continue; // title
-      seen.set(img.pixels[i]!, (seen.get(img.pixels[i]!) ?? 0) + 1);
+  const seen = new Set<number>();
+  let edge = 0;
+  for (let i = 50 * W; i < W * MH; i++) { // below the title
+    const x = i % W, y = Math.floor(i / W);
+    if (inside(radarRegions(W, H, 4).hint, x, y)) continue;
+    const cls = LAYERS.radar[i]!, cloud = !!LAYERS.clouds[i];
+    if (HALO[i]) {
+      assert.equal(img.pixels[i], 255, `edge at ${x},${y}`);
+      edge++;
+      continue;
     }
-    return seen;
-  };
-  const rain = count(RAIN, 1);
-  assert.ok(rain.size > 0);
-  assert.deepEqual([...count(RAIN, 0).keys(), ...rain.keys()].filter((v) => v !== RADAR_LEVEL.rain * 17), []);
-  assert.deepEqual([...count(HEAVY, 1).keys(), ...count(HEAVY, 0).keys()], [RADAR_LEVEL.heavy * 17]);
-  const snow = new Map([...count(SNOW, 1), ...count(SNOW, 0)]);
-  assert.ok((snow.get(0) ?? 0) > 100, "snow stars");
-  assert.ok([...snow.keys()].every((v) => v === 0 || v === RADAR_LEVEL.cloud * 17 || v === RADAR_LEVEL.clear * 17));
-  assert.deepEqual([...count(NONE, 1).keys()], [RADAR_LEVEL.cloud * 17]);
-  assert.deepEqual([...count(NONE, 0).keys()], [RADAR_LEVEL.clear * 17]);
+    assert.equal(img.pixels[i], precipGray(cls, cloud, x, y), `class ${cls} cloud ${cloud} at ${x},${y}`);
+    seen.add(cls * 2 + (cloud ? 1 : 0));
+  }
+  for (const cls of [NONE, RAIN, HEAVY, SNOW]) assert.ok(seen.has(cls * 2) || seen.has(cls * 2 + 1), `class ${cls} present`);
+  assert.ok(edge > 1000, `${edge} edge pixels`);
+  // the classes are told apart by pattern: rain "/" lines, heavy crosshatch, snow stars
+  assert.ok(patternInk(RAIN, 0, 0) && !patternInk(RAIN, 3, 3) && patternInk(HEAVY, 3, 3));
+});
+
+test("precipHalo: a ring of about PRECIP_HALO px around precipitation, never on it; empty without precipitation", () => {
+  const w = 41, h = 41, c = 20 * w + 20;
+  const one = new Uint8Array(w * h);
+  assert.equal(precipHalo(one, w, h).some((v) => v !== 0), false);
+  one[c] = RAIN;
+  const ring = precipHalo(one, w, h);
+  assert.equal(ring[c], 0);
+  const r = PRECIP_HALO;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const d = Math.hypot(x - 20, y - 20);
+      if (d === 0) continue;
+      if (d <= r) assert.equal(ring[y * w + x], 1, `inside ${x},${y}`);
+      if (d > r + 1) assert.equal(ring[y * w + x], 0, `outside ${x},${y}`);
+    }
+  }
+  assert.equal(ring[20 * w + 20 + r], 1);
+  assert.equal(ring[20 * w + 20 + r + 1], 0);
+  // at the image border too, and r = 0 is no edge
+  const corner = new Uint8Array(w * h);
+  corner[0] = SNOW;
+  assert.equal(precipHalo(corner, w, h)[1], 1);
+  assert.equal(precipHalo(corner, w, h, 0).some((v) => v !== 0), false);
+});
+
+test("precipitation and its white edge cover the wind; elsewhere the wind is drawn", async () => {
+  const bare = { outline: [], cities: [] };
+  const withWind = await composeRadar(input(bare));
+  const noWind = await composeRadar(input({ ...bare, windSvg: "" }));
+  let covered = 0, outside = 0;
+  for (let i = 0; i < W * MH; i++) {
+    if (withWind.pixels[i] === noWind.pixels[i]) continue;
+    const x = i % W, y = Math.floor(i / W);
+    assert.ok(LAYERS.radar[i] === NONE && !HALO[i], `wind shows at ${x},${y} (class ${LAYERS.radar[i]}, edge ${HALO[i]})`);
+    outside++;
+  }
+  for (let i = 0; i < W * MH; i++) if (LAYERS.radar[i] !== NONE || HALO[i]) covered++;
+  assert.ok(covered > 10000 && outside > 5000, `${covered} ${outside}`);
+});
+
+test("legend swatches are the map page's swatches", async () => {
+  const img = await composeRadar(input());
+  const step = (W - 24) / 4;
+  [[NONE, true], [RAIN, false], [HEAVY, false], [SNOW, false]].forEach(([cls, cloud], k) => {
+    const sx = Math.round(12 + k * step), sy = MH + SWATCH.top;
+    for (let y = sy + 1; y < sy + SWATCH.h - 1; y++)
+      for (let x = sx + 1; x < sx + SWATCH.w - 1; x++)
+        assert.equal(img.pixels[y * W + x], precipGray(cls as number, cloud as boolean, x - sx, y - sy), `swatch ${k} at ${x},${y}`);
+    assert.equal(img.pixels[sy * W + sx], LEVEL.ink * 17);
+  });
+});
+
+test("no title; the credits row only with credits (and then a shorter map area)", async () => {
+  const blank = { classes: null, clouds: null, windSvg: "", outline: [], cities: [] };
+  const img = await composeRadar(input(blank));
+  for (let y = 0; y < 50; y++) for (let x = 0; x < 300; x++) assert.equal(img.pixels[y * W + x], 255, `title area ${x},${y}`);
+  const ink = (p: Buffer, y0: number, y1: number) => p.subarray(y0 * W, y1 * W).some((v) => v === 0);
+  assert.ok(!ink(img.pixels, H - 8, H), "no credits");
+  const MHC = H - radarLegendHeight(true);
+  const withCredits = await composeRadar(input({ ...blank, credits: true, fitted: fitBbox(BBOX, W, MHC) }));
+  assert.ok(ink(withCredits.pixels, H - 28, H), "credits row");
+  // the legend strip's top rule moves up by the credits row
+  assert.equal(img.pixels[MH * W + 5], 0);
+  assert.equal(withCredits.pixels[MHC * W + 5], 0);
+  assert.equal(withCredits.pixels[(MHC - 1) * W + 5], 255);
+  assert.equal(radarRegions(W, H, 4, true).dots.y, radarRegions(W, H, 4).dots.y - 28);
 });
 
 test("the still and a replay frame differ only in the label box, the dot row and the hint", async () => {

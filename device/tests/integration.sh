@@ -14,14 +14,14 @@
 #   d) the shown page overview changes every 1 s -> a STATE every period
 #   e) poll against a server that never answers -> net_stop still < 2 s
 #   g) map image only while the map page is shown: shown map -> exactly one IMAGE
-#      w=734 h=864 bytes=634176 gray17=1 (a 304 does not fetch it again); shown
+#      w=734 h=952 bytes=698768 gray17=1 (a 304 does not fetch it again); shown
 #      weather -> none; weather -> map after 3 s -> one IMAGE after the switch
 #   i) fake server that ignores ?page= and sends no ETag (an old server): a good
 #      image (fetched once), a wrong-length one (IMGERR), and one that hangs
 #      mid-body (net_stop still < 2 s)
 #   r) radar replay strip (the server's radar page, J5): radar shown 8 s with no request -> no
-#      REPLAY, one 734x864 IMAGE; --replay-after 2 -> exactly one REPLAY of 4
-#      frames (4*317088 bytes); leaving the page before the request -> none
+#      REPLAY, one 734x952 IMAGE; --replay-after 2 -> exactly one REPLAY of 4
+#      frames (4*349384 bytes); leaving the page before the request -> none
 #   j) fake server, replay strips: a good one (gzip when the client asks for
 #      it, decoded length checked), a wrong X-Frame-Count and a missing one
 #      (REPERR, no second request), one that hangs and the page is left
@@ -177,8 +177,8 @@ r=$(grep -c 'net: retry in' "$WORK/c2.err" || true)
 say "g) map shown 13 s -> one map image"
 run_cli g1 --url "$URL" --min 2 --page map --seconds 13 -v
 n=$(count g1 ' IMAGE ')
-m=$(grep -cE ' IMAGE src=/api/map\.gray\?v=[0-9a-f]+ w=734 h=864 bytes=634176 gray17=1 owner=map/map$' "$WORK/g1.out" || true)
-[ "$n" -eq 1 ] && [ "$m" -eq 1 ] && ok "g: one 734x864 image, 16 grays" \
+m=$(grep -cE ' IMAGE src=/api/map\.gray\?v=[0-9a-f]+ w=734 h=952 bytes=698768 gray17=1 owner=map/map$' "$WORK/g1.out" || true)
+[ "$n" -eq 1 ] && [ "$m" -eq 1 ] && ok "g: one 734x952 image, 16 grays" \
   || { bad "g: $n IMAGE lines, $m as expected (want 1)"; show g1; tail -20 "$WORK/g1.err"; }
 grep -q ' IMGERR .' "$WORK/g1.out" && { bad "g: image error"; show g1; }
 grep -q "poll 304 not modified (page 'map'" "$WORK/g1.err" && ok "g: map page polled again (304)" \
@@ -203,11 +203,11 @@ if ! curl -sf "$URL/api/state" | grep -q '"replaySrc"'; then
   bad "r: the server's state has no replaySrc (radar wiring, J5)"
 else
   run_cli r1 --url "$URL" --min 2 --page radar --seconds 8 -v
-  n=$(count r1 ' IMAGE src=/api/radar\.gray?v=[0-9a-f]* w=734 h=864 bytes=634176 gray17=1 ')
+  n=$(count r1 ' IMAGE src=/api/radar\.gray?v=[0-9a-f]* w=734 h=952 bytes=698768 gray17=1 ')
   [ "$n" -eq 1 ] && [ "$(count r1 ' REPLAY ')" -eq 0 ] && ok "r: still image only, no strip without a request" \
     || { bad "r: $n radar IMAGE lines (want 1) or a REPLAY"; show r1; }
   run_cli r2 --url "$URL" --min 2 --page radar --replay-after 2 --seconds 8 -v
-  n=$(count r2 ' REPLAY src=/api/radar/replay\.gray?v=[0-9a-f]* w=734 h=864 frames=4 bytes=1268352 gray4=1$')
+  n=$(count r2 ' REPLAY src=/api/radar/replay\.gray?v=[0-9a-f]* w=734 h=952 frames=4 bytes=1397536 gray4=1$')
   [ "$n" -eq 1 ] && [ "$(count r2 ' REPLAY ')" -eq 1 ] && ok "r: one strip of 4 frames" \
     || { bad "r: want exactly one 4-frame REPLAY"; show r2; grep 'rep:' "$WORK/r2.err"; }
   grep -q ' REPERR ' "$WORK/r2.out" && { bad "r: replay error"; show r2; }

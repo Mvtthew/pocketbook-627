@@ -9,6 +9,10 @@
 #include "replay.h"
 #include "shared.h"   /* conn_state */
 
+/* The header: one line, incl. the 2 px rule at the bottom. Content starts
+ * below it; a tap above it opens the menu. */
+#define UI_HEADER_H 48
+
 typedef struct {
     conn_state conn;
     int poll_interval;    /* the shown page's period in seconds, shown as "POLL 5m" */

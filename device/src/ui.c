@@ -11,17 +11,22 @@
 #include "uipolicy.h"
 #include "widgets.h"
 
-#define HDR_H    100   /* header incl. the 2 px rule at the bottom */
+#define HDR_H    UI_HEADER_H
+#define HDR_TEXT_Y     3   /* the text band: y 3..43, above the rule */
+#define HDR_TEXT_H     40
+#define HDR_SEP        20  /* between title, error and info */
+#define HDR_TITLE_MIN  240 /* the info shortens before the title goes below this */
+#define HDR_ERR_MIN    60  /* narrower than this: no error text */
 #define FTR_H    36
-#define C_MUTED       0x555555   /* header line 2 left */
+#define C_MUTED       0x555555   /* header error text */
 #define C_MUTED_INV   0xAAAAAA   /* the same on the inverted (stale) header */
 
 #define FONT_B   "LiberationSans-Bold"
 #define FONT_R   "LiberationSans"
 
-static ifont *f_hdr;          /* bold 32: header title */
-static ifont *f_title;        /* bold 24: header status */
-static ifont *f_r24;          /* header line 2 */
+static ifont *f_hdr;          /* bold 28: header title */
+static ifont *f_title;        /* bold 24: replay message */
+static ifont *f_r24;          /* header info and error */
 static ifont *f_r20;          /* detail, footer */
 
 /* refresh state */
@@ -63,7 +68,7 @@ static int use_font(ifont *f, int color)
 
 void ui_init(const pbm_config *cfg)
 {
-    f_hdr   = open_font(FONT_B, DEFAULTFONTB, 32);
+    f_hdr   = open_font(FONT_B, DEFAULTFONTB, 28);
     f_title = open_font(FONT_B, DEFAULTFONTB, 24);
     f_r24 = open_font(FONT_R, DEFAULTFONT, 24);
     f_r20 = open_font(FONT_R, DEFAULTFONT, 20);
@@ -120,11 +125,13 @@ static const char *conn_label(const ui_status *s, char *buf, size_t n)
 
 typedef struct {
     const char *title;
-    char right[64];
-    char line2[320];
+    char conn[64];      /* "POLL 5m", "STALE  POLL 5m", "NO WIFI" ... */
+    char when[32];      /* "Updated 12:34:56" / "Not updated yet" */
+    char when_s[16];    /* the same, short: "Upd 12:34:56" / "Upd --" */
+    char when_xs[16];   /* the shortest: "12:34" / "--:--" */
+    char err[256];
     char pages[24];     /* "2/3" */
     char bat[16];       /* "BAT 87%" */
-    char info[48];      /* line 2 right: "2/3   BAT 87%" */
     int stale;
 } header_t;
 
@@ -144,64 +151,100 @@ static void header_build(header_t *h, const dash_state *st, const page_t *pg, in
         snprintf(h->pages, sizeof h->pages, "%d/%d", page + 1, st->n_pages);
     if (s->battery >= 0)
         snprintf(h->bat, sizeof h->bat, "%s %d%%", s->charging ? "CHG" : "BAT", s->battery);
-    snprintf(h->info, sizeof h->info, "%s%s%s", h->pages,
-             h->pages[0] && h->bat[0] ? "   " : "", h->bat);
 
     h->stale = s->stale;
     if (s->stale)
-        snprintf(h->right, sizeof h->right, "STALE  %s", c);
+        snprintf(h->conn, sizeof h->conn, "STALE  %s", c);
     else
-        snprintf(h->right, sizeof h->right, "%s", c);
+        snprintf(h->conn, sizeof h->conn, "%s", c);
 
     /* the last change of the shown page, not the last check: a check that
      * changes nothing must not change the header */
-    char when[32] = "Not updated yet";
+    snprintf(h->when, sizeof h->when, "Not updated yet");
+    snprintf(h->when_s, sizeof h->when_s, "Upd --");
+    snprintf(h->when_xs, sizeof h->when_xs, "--:--");
     if (s->changed_wall) {
         struct tm tm;
         time_t t = s->changed_wall;
-        if (localtime_r(&t, &tm))
-            strftime(when, sizeof when, "Updated %H:%M:%S", &tm);
+        if (localtime_r(&t, &tm)) {
+            strftime(h->when, sizeof h->when, "Updated %H:%M:%S", &tm);
+            strftime(h->when_s, sizeof h->when_s, "Upd %H:%M:%S", &tm);
+            strftime(h->when_xs, sizeof h->when_xs, "%H:%M", &tm);
+        }
     }
-    if (s->err && s->err[0])
-        snprintf(h->line2, sizeof h->line2, "%s  \xC2\xB7  %s", when, s->err);
-    else
-        snprintf(h->line2, sizeof h->line2, "%s", when);
+    snprintf(h->err, sizeof h->err, "%s", s->err ? s->err : "");
 }
 
 /* Everything in the header but the battery (see ui_batt_redraw_due). */
 static void header_key(const header_t *h, char *buf, size_t n)
 {
-    snprintf(buf, n, "%d|%s|%s|%s|%s|%d", h->stale, h->title, h->right, h->line2, h->pages,
-             h->bat[0] != 0);
+    snprintf(buf, n, "%d|%s|%s|%s|%s|%s|%d", h->stale, h->title, h->conn, h->when, h->err,
+             h->pages, h->bat[0] != 0);
 }
 
+/* The right part: "Updated 12:34:56   POLL 5m   2/3   BAT 87%". */
+static void header_info(const header_t *h, const char *when, char *buf, size_t n)
+{
+    const char *part[4] = { when, h->conn, h->pages, h->bat };
+    size_t len = 0;
+    buf[0] = '\0';
+    for (int i = 0; i < 4; i++) {
+        if (!part[i][0])
+            continue;
+        int k = snprintf(buf + len, n - len, "%s%s", len ? "   " : "", part[i]);
+        if (k < 0 || (size_t)k >= n - len)
+            break;
+        len += (size_t)k;
+    }
+}
+
+/* One line: the title on the left, the info on the right, an error (muted)
+ * in what is left between them. The title keeps at least HDR_TITLE_MIN px
+ * (or its own width): the info drops "Updated" to "Upd", then to "HH:MM". */
 static void header_draw(const header_t *h, int sw)
 {
     int bg = h->stale ? BLACK : WHITE, fg = h->stale ? WHITE : BLACK;
     FillArea(0, 0, sw, HDR_H, bg);
 
-    int rw = 0;
-    if (use_font(f_title, fg)) {
-        rw = StringWidth(h->right);
-        if (rw > sw / 2)
-            rw = sw / 2;
-        DrawTextRect(sw - LAYOUT_MARGIN - rw, 8, rw, 44, h->right,
-                     ALIGN_RIGHT | VALIGN_MIDDLE | DOTS);
+    int avail = sw - 2 * LAYOUT_MARGIN;
+    int tw = 0;
+    if (use_font(f_hdr, fg)) {
+        tw = StringWidth(h->title);
+        if (tw > avail)
+            tw = avail;
     }
-    if (use_font(f_hdr, fg))
-        DrawTextRect(LAYOUT_MARGIN, 8, sw - 2 * LAYOUT_MARGIN - rw - 16, 44, h->title,
-                     ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+    int tmin = tw < HDR_TITLE_MIN ? tw : HDR_TITLE_MIN;
+
+    char info[160];
     int iw = 0;
-    if (h->info[0] && use_font(f_r24, fg)) {
-        iw = StringWidth(h->info);
-        if (iw > sw / 2)
-            iw = sw / 2;
-        DrawTextRect(sw - LAYOUT_MARGIN - iw, 56, iw, 34, h->info,
-                     ALIGN_RIGHT | VALIGN_MIDDLE | DOTS);
+    if (use_font(f_r24, fg)) {
+        const char *whens[] = { h->when, h->when_s, h->when_xs };
+        for (int i = 0; i < 3; i++) {
+            header_info(h, whens[i], info, sizeof info);
+            iw = StringWidth(info);
+            if (iw <= avail - tmin - HDR_SEP)
+                break;
+        }
+        if (iw > avail - tmin - HDR_SEP)
+            iw = avail - tmin - HDR_SEP;
+        if (iw > 0)
+            DrawTextRect(sw - LAYOUT_MARGIN - iw, HDR_TEXT_Y, iw, HDR_TEXT_H, info,
+                         ALIGN_RIGHT | VALIGN_MIDDLE | DOTS);
+        else
+            iw = 0;
     }
-    int lw = sw - 2 * LAYOUT_MARGIN - (iw ? iw + 16 : 0);
-    if (lw > 0 && use_font(f_r24, h->stale ? C_MUTED_INV : C_MUTED))
-        DrawTextRect(LAYOUT_MARGIN, 56, lw, 34, h->line2, ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+
+    int lw = avail - (iw ? iw + HDR_SEP : 0);
+    if (tw > lw)
+        tw = lw;
+    if (tw > 0 && use_font(f_hdr, fg))
+        DrawTextRect(LAYOUT_MARGIN, HDR_TEXT_Y, tw, HDR_TEXT_H, h->title,
+                     ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+
+    int ew = lw - tw - HDR_SEP;
+    if (h->err[0] && ew >= HDR_ERR_MIN && use_font(f_r24, h->stale ? C_MUTED_INV : C_MUTED))
+        DrawTextRect(LAYOUT_MARGIN + tw + HDR_SEP, HDR_TEXT_Y, ew, HDR_TEXT_H, h->err,
+                     ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
 
     FillArea(0, HDR_H - 2, sw, 2, BLACK);
 }

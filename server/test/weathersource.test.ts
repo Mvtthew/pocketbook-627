@@ -302,10 +302,10 @@ test("fixture mode: zero fetch calls, ready gives complete widgets, deterministi
     const m = store.getWidget(MAP_ID) as MapWidget;
     assert.equal(m.status, "ok");
     assert.equal(m.width, 734);
-    assert.equal(m.height, 864);
+    assert.equal(m.height, 952);
     const img = ws.mapImage();
     assert.ok(img && img !== "off");
-    assert.equal(img.pixels.length, 734 * 864);
+    assert.equal(img.pixels.length, 734 * 952);
     assert.equal(m.src, `/api/map.gray?v=${img.hash}`);
     hashes.push(img.hash);
     assert.deepEqual(
