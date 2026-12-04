@@ -12,6 +12,7 @@
     "dev": "tsx watch src/index.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
+    "update:server": "../deploy/hetzner/update.sh",
     "test": "node --import tsx --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.test.json",
     "map-png": "tsx scripts/gray2png.ts",

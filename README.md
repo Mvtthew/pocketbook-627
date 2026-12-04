@@ -45,6 +45,8 @@ To deploy a new version, run this from the repo root on your machine:
 export PBM_HOST=root@<VM IP>
 ./deploy/hetzner/update.sh
 ```
+- From `server/` the same thing is available as `npm run update:server` (it uses `PBM_HOST` and
+  `PBM_SSH_KEY`, or pass the host after `--`: `npm run update:server -- root@<VM IP>`).
 - If the VM has a git clone in `/opt/pocketbook-627`, the script runs `git pull` there, so **commit
   and push first**. It warns you about local changes that would not be deployed.
 - If there is no clone, it rsyncs your working copy over and keeps the VM's `.env`.
