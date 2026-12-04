@@ -106,6 +106,7 @@ From your machine, in the repo root:
 
 ```sh
 ./deploy/hetzner/update.sh root@IP      # or: PBM_HOST=root@IP ./deploy/hetzner/update.sh
+PBM_SSH_KEY=~/.ssh/my_rsa ./deploy/hetzner/update.sh root@IP   # use a specific key (ssh -i)
 ```
 
 If the VM has a git clone it runs `git pull` there, so commit and push first.

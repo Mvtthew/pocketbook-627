@@ -52,7 +52,11 @@ export PBM_HOST=root@<VM IP>
   waits up to about 30 s for `http://<VM IP>/api/health`. If that fails, it prints the command to see
   the logs.
 - If the repo is somewhere else on the VM, set `PBM_REMOTE_DIR=/path/on/vm`.
-- It needs SSH key access to the VM (`ssh root@<VM IP>` works without a password prompt).
+- It needs SSH key access to the VM. To use a specific key (`ssh -i`), set `PBM_SSH_KEY`:
+  ```sh
+  PBM_SSH_KEY=~/.ssh/my_rsa ./deploy/hetzner/update.sh root@<VM IP>
+  # or put export PBM_SSH_KEY=~/.ssh/my_rsa next to PBM_HOST in ~/.zshrc
+  ```
 
 ## Controls
 | Input | Action |
